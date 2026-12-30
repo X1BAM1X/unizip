@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 
+#define _XOPEN_SOURCE 700
 #define _POSIX_C_SOURCE 200809L
 #include <sys/wait.h>
 #include <sys/stat.h>
@@ -8,10 +9,17 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <termios.h>
+#include <time.h>
+#include <sys/ioctl.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <unistd.h>
 
 #ifndef O_NOFOLLOW
@@ -73,13 +81,10 @@ const char *uz_pick_command(const char *const *candidates)
     return NULL;
 }
 
-static int wait_child(int pid)
-{
-    int status;
+static void redirect_stdin_devnull(void);
 
-    if (waitpid(pid, &status, 0) < 0) {
-        return 125;
-    }
+static int status_code(int status)
+{
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
     }
@@ -87,6 +92,98 @@ static int wait_child(int pid)
         return 128 + WTERMSIG(status);
     }
     return 125;
+}
+
+static int wait_child(int pid)
+{
+    int status;
+
+    if (waitpid(pid, &status, 0) < 0) {
+        return 125;
+    }
+    return status_code(status);
+}
+
+int uz_run_pipeline(char *const argv1[], char *const argv2[],
+                    int quiet, int discard_second_stdout)
+{
+    if (!uz_command_exists(argv1[0])) {
+        fprintf(stderr, "uz: required command not found: %s\n", argv1[0]);
+        return 127;
+    }
+    if (!uz_command_exists(argv2[0])) {
+        fprintf(stderr, "uz: required command not found: %s\n", argv2[0]);
+        return 127;
+    }
+
+    int pipefd[2];
+    if (pipe(pipefd) == -1) {
+        return 126;
+    }
+
+    int pid1 = fork();
+    if (pid1 == 0) {
+        redirect_stdin_devnull();
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        if (quiet) {
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                dup2(devnull, STDERR_FILENO);
+                close(devnull);
+            }
+        }
+        execvp(argv1[0], argv1);
+        _exit(127);
+    }
+    if (pid1 < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return 126;
+    }
+
+    int pid2 = fork();
+    if (pid2 == 0) {
+        close(pipefd[1]);
+        dup2(pipefd[0], STDIN_FILENO);
+        close(pipefd[0]);
+        if (quiet || discard_second_stdout) {
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                if (discard_second_stdout) {
+                    dup2(devnull, STDOUT_FILENO);
+                }
+                if (quiet) {
+                    dup2(devnull, STDOUT_FILENO);
+                    dup2(devnull, STDERR_FILENO);
+                }
+                close(devnull);
+            }
+        }
+        execvp(argv2[0], argv2);
+        _exit(127);
+    }
+    if (pid2 < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        waitpid(pid1, NULL, 0);
+        return 126;
+    }
+
+    close(pipefd[0]);
+    close(pipefd[1]);
+
+    int status1;
+    int status2;
+    waitpid(pid1, &status1, 0);
+    waitpid(pid2, &status2, 0);
+
+    int rc2 = status_code(status2);
+    if (rc2 != 0) {
+        return rc2;
+    }
+    return status_code(status1);
 }
 
 /* uz never supports interactive child commands; do not let them wait on a tty. */
@@ -203,6 +300,160 @@ int uz_run_capture_head(char *const argv[], unsigned char *buf, size_t cap)
     close(pipefd[0]);
     waitpid(pid, NULL, 0);
     return (int)total;
+}
+
+static int contains_ci(const char *haystack, const char *needle)
+{
+    size_t n = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        if (strncasecmp(p, needle, n) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void write_all_fd(int fd, const char *data, size_t len)
+{
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, data + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (w == 0) {
+            break;
+        }
+        off += (size_t)w;
+    }
+}
+
+int uz_run_pty(char *const argv[], const char *password, int quiet)
+{
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0) {
+        return 126;
+    }
+    if (grantpt(master) != 0 || unlockpt(master) != 0) {
+        close(master);
+        return 126;
+    }
+    char *sname = ptsname(master);
+    if (!sname) {
+        close(master);
+        return 126;
+    }
+    int slave = open(sname, O_RDWR | O_NOCTTY);
+    if (slave < 0) {
+        close(master);
+        return 126;
+    }
+
+    struct termios tio;
+    if (tcgetattr(slave, &tio) == 0) {
+        tio.c_lflag &= (tcflag_t)~(ECHO | ECHONL | ISIG);
+        tio.c_oflag &= (tcflag_t)~OPOST;
+        tcsetattr(slave, TCSANOW, &tio);
+    }
+
+    int pid = fork();
+    if (pid == 0) {
+        setsid();
+        (void)ioctl(slave, TIOCSCTTY, 0);
+        dup2(slave, STDIN_FILENO);
+        dup2(slave, STDOUT_FILENO);
+        dup2(slave, STDERR_FILENO);
+        if (slave > 2) {
+            close(slave);
+        }
+        close(master);
+#ifdef __linux__
+        (void)prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() == 1) {
+            _exit(127);
+        }
+#endif
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+
+    close(slave);
+    if (pid < 0) {
+        close(master);
+        return 126;
+    }
+
+    char scan[256];
+    size_t scan_len = 0;
+    int password_sent = 0;
+    scan[0] = '\0';
+    char buf[4096];
+
+    for (;;) {
+        ssize_t n = read(master, buf, sizeof(buf));
+        if (n > 0) {
+            if (!quiet) {
+                write_all_fd(STDOUT_FILENO, buf, (size_t)n);
+            }
+
+            const char *src = buf;
+            size_t copy = (size_t)n;
+            if (copy > sizeof(scan) - 1) {
+                src = buf + copy - (sizeof(scan) - 1);
+                copy = sizeof(scan) - 1;
+            }
+            if (scan_len + copy > sizeof(scan) - 1) {
+                size_t drop = scan_len + copy - (sizeof(scan) - 1);
+                if (drop >= scan_len) {
+                    scan_len = 0;
+                } else {
+                    memmove(scan, scan + drop, scan_len - drop);
+                    scan_len -= drop;
+                }
+            }
+            memcpy(scan + scan_len, src, copy);
+            scan_len += copy;
+            scan[scan_len] = '\0';
+
+            if (password && *password) {
+                int reply_kind = 0;
+                if (contains_ci(scan, "use current password")) {
+                    reply_kind = 1;
+                } else if (contains_ci(scan, "password")) {
+                    reply_kind = 2;
+                }
+                if (reply_kind) {
+                    if (reply_kind == 2 && password_sent) {
+                        kill(pid, SIGTERM);
+                        break;
+                    }
+                    struct timespec ts = { 0, 50 * 1000 * 1000 };
+                    nanosleep(&ts, NULL);
+                    if (reply_kind == 1) {
+                        write_all_fd(master, "A\n", 2);
+                    } else {
+                        password_sent = 1;
+                        write_all_fd(master, password, strlen(password));
+                        write_all_fd(master, "\n", 1);
+                    }
+                    scan_len = 0;
+                    scan[0] = '\0';
+                }
+            }
+        } else if (n == 0) {
+            break;
+        } else {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+    }
+    close(master);
+    return wait_child(pid);
 }
 
 static int ensure_dir(const char *path)

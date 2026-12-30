@@ -227,7 +227,9 @@ uz [options] <archive> [destination]
 | `-f, --force` | Overwrite existing files (otherwise existing files are skipped) |
 | `-l, --list` | List archive contents |
 | `-t, --test` | Test archive integrity |
-| `-p, --password STR` | Archive password (zip, 7z, rar) |
+| `-p, --password STR` | Archive password (zip, 7z, rar); visible in `uz`'s own process arguments |
+| `--password-file FILE` | Read the archive password from `FILE` |
+| `--password-stdin` | Read the archive password from standard input (prompts without echo on a terminal) |
 | `-q, --quiet` | Suppress output from external commands |
 | `-v, --verbose` | Show the detected format and executed commands (passwords are shown as `***`) |
 | `-h, --help` | Show help |
@@ -282,6 +284,8 @@ uz -q package.zip out/
 uz -p mypassword archive.zip
 uz --password mypassword archive.7z
 uz -p mypassword archive.rar
+uz --password-file ~/.archive-password archive.zip
+printf '%s\n' "$PW" | uz --password-stdin -t archive.7z
 
 # Multi-volume archives
 uz archive.zip.001 out/
@@ -296,7 +300,7 @@ uz archive.7z.001 out/
 4. Create the destination directory when extracting; without an explicit destination, use a sibling directory named after the archive.
 5. For a bare compressed stream, write the decompressed data to a file with the compression suffix removed.
 6. For `.001` multi-volume archives, detect them and hand all volumes to 7z.
-7. Pass the password to the extraction command when one is supplied.
+7. Feed the password to the tool through a pty when one is supplied.
 
 `uz` does not parse archive internals and does not implement decompression itself, so its behavior largely matches that of the underlying tools.
 
@@ -332,15 +336,15 @@ unizip/
 ## Known limitations
 
 - Bare compressed streams have no multi-file listing: `-l` prints the output filename, and `-t` asks the matching decompressor to validate the stream.
-- `-f` affects zip, 7z, rar, unar, tar, and bare streams; without it existing files are skipped (tar uses GNU tar's `--skip-old-files`). Skipping still returns exit status 0.
-- Common compressed tar streams (gzip, bzip2, xz, compress) rely on tar's own auto-detection. zstd, lz4, and lzip streams use `tar -I`, which requires GNU tar; BusyBox tar may not support those. `--force-local` and `--skip-old-files` are also GNU tar options.
-- Without `-p`, encrypted archives fail immediately instead of waiting for input (zip uses `-P ""`, rar uses `-p-`, unar/lsar use `-p ""`, and child stdin is `/dev/null`).
-- Passwords are passed to external tools as command-line arguments and may be visible to other processes of the same user through process listings or `/proc`. `uz` does not store passwords; `-v` masks them.
+- `-f` affects zip, 7z, rar, unar, tar, and bare streams; without it existing files are skipped (tar uses GNU tar's `--skip-old-files`; other tar implementations may overwrite). Skipping still returns exit status 0.
+- Compressed tar streams are decompressed by `uz` and piped into `tar -xf -` / `tar -tf -`, so they work with non-GNU tar. Plain tar names containing `:` and `--skip-old-files` still rely on GNU tar options.
+- Without a password, encrypted archives fail immediately instead of waiting for input (zip uses `-P ""`, rar uses `-p-`, unar/lsar use `-p ""`, and child stdin is `/dev/null`).
+- Passwords are not passed to child commands as arguments; they are fed through a pseudo-terminal. However `-p PASSWORD` is still visible in `uz`'s own process arguments and shell history; prefer `--password-file` or `--password-stdin`. `uz` does not store passwords; `-v` never prints them.
 - rar uses `unrar` when it is the non-free implementation; `unrar-free` is detected and falls back to `unar`/`lsar` or 7z.
 - `.part1.rar` style volumes are handled by `unrar`; the default directory name strips the `partN` suffix.
 - `-t` on tar streams discards only stdout, so decompressor errors remain visible by default; `-q` silences them as well.
 - Compressed tar streams are detected by suffix or by probing the decompressed tar header.
-- No interactive input. Passwords must be supplied with `-p`.
+- Encrypted archives fail without a password. Use `-p`, `--password-file`, or `--password-stdin`.
 - Behavior depends on system commands; argument compatibility may vary between distributions.
 - Unknown formats fall back to 7z, so non-archive files also produce 7z error messages.
 

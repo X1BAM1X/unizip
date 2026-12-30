@@ -12,6 +12,9 @@ int uz_run(char *const argv[]);
 int uz_run_quiet(char *const argv[]);
 int uz_run_discard_stdout(char *const argv[], int quiet);
 int uz_run_capture_head(char *const argv[], unsigned char *buf, size_t cap);
+int uz_run_pty(char *const argv[], const char *password, int quiet);
+int uz_run_pipeline(char *const argv1[], char *const argv2[],
+                    int quiet, int discard_second_stdout);
 int uz_run_to_file(char *const argv[], const char *outfile,
                    const char *srcpath, int quiet);
 

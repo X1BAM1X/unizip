@@ -86,21 +86,6 @@ static int unrar_is_free(void)
     return cached;
 }
 
-static char *password_option(const char *password)
-{
-    if (!password || !*password) {
-        return NULL;
-    }
-
-    size_t len = strlen(password) + 3;
-    char *opt = malloc(len);
-    if (!opt) {
-        return NULL;
-    }
-    snprintf(opt, len, "-p%s", password);
-    return opt;
-}
-
 static int run(char *const argv[], int quiet)
 {
     trace_command(argv);
@@ -144,10 +129,18 @@ static int tar_is_gnu(void)
     return cached;
 }
 
-/* unzip returns 1 for warnings; only an empty zip is treated as success. */
-static int run_unzip(char *const argv[], int quiet)
+static int run_with_password(char *const argv[], int quiet,
+                             const char *password)
 {
-    return run(argv, quiet);
+    trace_command(argv);
+    if (!uz_command_exists(argv[0])) {
+        fprintf(stderr, "uz: required command not found: %s\n", argv[0]);
+        return 127;
+    }
+    if (password && *password) {
+        return uz_run_pty(argv, password, quiet);
+    }
+    return quiet ? uz_run_quiet(argv) : uz_run(argv);
 }
 
 static int is_empty_zip(const char *path)
@@ -209,10 +202,7 @@ static int handle_zip(const char *path, const char *dest, int force,
 
     argv[i++] = "unzip";
     argv[i++] = force ? "-o" : "-n";
-    if (password && *password) {
-        argv[i++] = "-P";
-        argv[i++] = (char *)password;
-    } else {
+    if (!(password && *password)) {
         argv[i++] = "-P";
         argv[i++] = "";
     }
@@ -221,7 +211,7 @@ static int handle_zip(const char *path, const char *dest, int force,
     argv[i++] = (char *)dest;
 
     argv[i] = NULL;
-    int rc = run_unzip(argv, quiet);
+    int rc = run_with_password(argv, quiet, password);
     if (zipfd >= 0) {
         close(zipfd);
     }
@@ -233,7 +223,6 @@ static int handle_7z(const char *path, const char *dest, int force,
                      int quiet, const char *password)
 {
     char *argv[10];
-    char *pw_opt = NULL;
     char *out_opt = NULL;
     int i = 0;
     int rc;
@@ -250,28 +239,17 @@ static int handle_7z(const char *path, const char *dest, int force,
     argv[i++] = force ? "-aoa" : "-aos";
     argv[i++] = (char *)path;
 
-    if (password && *password) {
-        pw_opt = password_option(password);
-        if (!pw_opt) {
-            fprintf(stderr, "uz: out of memory\n");
-            return 126;
-        }
-        argv[i++] = pw_opt;
-    }
-
     size_t out_len = strlen(dest) + 3;
     out_opt = malloc(out_len);
     if (!out_opt) {
         fprintf(stderr, "uz: out of memory\n");
-        free(pw_opt);
         return 126;
     }
     snprintf(out_opt, out_len, "-o%s", dest);
     argv[i++] = out_opt;
     argv[i] = NULL;
 
-    rc = run(argv, quiet);
-    free(pw_opt);
+    rc = run_with_password(argv, quiet, password);
     free(out_opt);
     return rc;
 }
@@ -280,9 +258,7 @@ static int handle_rar(const char *path, const char *dest, int force,
                       int quiet, const char *password)
 {
     char *argv[10];
-    char *pw_opt = NULL;
     int i = 0;
-    int rc;
 
     if (uz_command_exists("unrar") && !unrar_is_free()) {
         argv[i++] = "unrar";
@@ -291,21 +267,12 @@ static int handle_rar(const char *path, const char *dest, int force,
         argv[i++] = (char *)path;
         argv[i++] = (char *)dest;
 
-        if (password && *password) {
-            pw_opt = password_option(password);
-            if (!pw_opt) {
-                fprintf(stderr, "uz: out of memory\n");
-                return 126;
-            }
-            argv[i++] = pw_opt;
-        } else {
+        if (!(password && *password)) {
             argv[i++] = "-p-";
         }
 
         argv[i] = NULL;
-        rc = run(argv, quiet);
-        free(pw_opt);
-        return rc;
+        return run_with_password(argv, quiet, password);
     }
 
     if (uz_command_exists("unar")) {
@@ -313,16 +280,13 @@ static int handle_rar(const char *path, const char *dest, int force,
         argv[i++] = "-o";
         argv[i++] = (char *)dest;
         argv[i++] = force ? "-f" : "-s";
-        if (password && *password) {
-            argv[i++] = "-p";
-            argv[i++] = (char *)password;
-        } else {
+        if (!(password && *password)) {
             argv[i++] = "-p";
             argv[i++] = "";
         }
         argv[i++] = (char *)path;
         argv[i] = NULL;
-        return run(argv, quiet);
+        return run_with_password(argv, quiet, password);
     }
 
     if (seven_zip()) {
@@ -333,15 +297,15 @@ static int handle_rar(const char *path, const char *dest, int force,
     return 127;
 }
 
-static const char *tar_filter(uz_format_t fmt)
+static const char *decompress_tool(uz_format_t fmt)
 {
     switch (fmt) {
     case UZ_FORMAT_GZIP:
-    case UZ_FORMAT_BZIP2:
-    case UZ_FORMAT_XZ:
     case UZ_FORMAT_COMPRESS:
-        /* tar auto-detects these; avoids requiring GNU tar's -I. */
-        return NULL;
+        return "gzip";
+    case UZ_FORMAT_BZIP2:
+        return "bzip2";
+    case UZ_FORMAT_XZ:
     case UZ_FORMAT_LZMA:
         return "xz";
     case UZ_FORMAT_ZSTD:
@@ -355,33 +319,89 @@ static const char *tar_filter(uz_format_t fmt)
     }
 }
 
+static int run_pipeline(char *const argv1[], char *const argv2[],
+                        int quiet, int discard_second_stdout)
+{
+    trace_command(argv1);
+    trace_command(argv2);
+    return uz_run_pipeline(argv1, argv2, quiet, discard_second_stdout);
+}
+
 static int handle_tar(const char *path, const char *dest, int quiet,
                       uz_format_t fmt, int force)
 {
-    char *argv[12];
-    int i = 0;
     int gnu = tar_is_gnu();
-    const char *filter = tar_filter(fmt);
 
-    argv[i++] = "tar";
-    if (gnu) {
-        argv[i++] = "--force-local";
+    if (fmt == UZ_FORMAT_TAR) {
+        char *argv[12];
+        int i = 0;
+        argv[i++] = "tar";
+        if (gnu) {
+            argv[i++] = "--force-local";
+        }
+        argv[i++] = "-xf";
+        argv[i++] = (char *)path;
+        argv[i++] = "-C";
+        argv[i++] = (char *)dest;
+        if (!force && gnu) {
+            argv[i++] = "--skip-old-files";
+        }
+        argv[i] = NULL;
+        return run(argv, quiet);
     }
-    argv[i++] = "-xf";
-    argv[i++] = (char *)path;
-    argv[i++] = "-C";
-    argv[i++] = (char *)dest;
 
+    const char *tool = decompress_tool(fmt);
+    if (!tool) {
+        fprintf(stderr, "uz: unsupported tar stream format\n");
+        return 1;
+    }
+
+    char *dec_argv[4];
+    int di = 0;
+    dec_argv[di++] = (char *)tool;
+    dec_argv[di++] = "-dc";
+    dec_argv[di++] = (char *)path;
+    dec_argv[di] = NULL;
+
+    char *tar_argv[10];
+    int ti = 0;
+    tar_argv[ti++] = "tar";
+    tar_argv[ti++] = "-xf";
+    tar_argv[ti++] = "-";
+    tar_argv[ti++] = "-C";
+    tar_argv[ti++] = (char *)dest;
     if (!force && gnu) {
-        argv[i++] = "--skip-old-files";
+        tar_argv[ti++] = "--skip-old-files";
     }
-    if (filter) {
-        argv[i++] = "-I";
-        argv[i++] = (char *)filter;
+    tar_argv[ti] = NULL;
+
+    return run_pipeline(dec_argv, tar_argv, quiet, 0);
+}
+
+static int list_tar_stream(uz_format_t fmt, const char *path, int quiet,
+                           int discard_stdout)
+{
+    const char *tool = decompress_tool(fmt);
+    if (!tool) {
+        fprintf(stderr, "uz: unsupported tar stream format\n");
+        return 1;
     }
 
-    argv[i] = NULL;
-    return run(argv, quiet);
+    char *dec_argv[4];
+    int di = 0;
+    dec_argv[di++] = (char *)tool;
+    dec_argv[di++] = "-dc";
+    dec_argv[di++] = (char *)path;
+    dec_argv[di] = NULL;
+
+    char *tar_argv[4];
+    int ti = 0;
+    tar_argv[ti++] = "tar";
+    tar_argv[ti++] = "-tf";
+    tar_argv[ti++] = "-";
+    tar_argv[ti] = NULL;
+
+    return run_pipeline(dec_argv, tar_argv, quiet, discard_stdout);
 }
 
 /* Build the output path for a single-file compressed stream. */
@@ -585,7 +605,6 @@ static int list_archive(const uz_archive_t *arc, const char *path,
                         const char *dest, const char *password)
 {
     char *argv[10];
-    char *pw_opt = NULL;
     int i = 0;
     int rc;
     int zipfd = -1;
@@ -607,16 +626,13 @@ static int list_archive(const uz_archive_t *arc, const char *path,
         }
         argv[i++] = "unzip";
         argv[i++] = "-l";
-        if (password && *password) {
-            argv[i++] = "-P";
-            argv[i++] = (char *)password;
-        } else {
+        if (!(password && *password)) {
             argv[i++] = "-P";
             argv[i++] = "";
         }
         argv[i++] = zpath;
         argv[i] = NULL;
-        rc = run_unzip(argv, 0);
+        rc = run_with_password(argv, 0, password);
         if (zipfd >= 0) {
             close(zipfd);
         }
@@ -630,34 +646,22 @@ static int list_archive(const uz_archive_t *arc, const char *path,
         if (uz_command_exists("unrar") && !unrar_is_free()) {
             argv[i++] = "unrar";
             argv[i++] = "l";
-            if (password && *password) {
-                pw_opt = password_option(password);
-                if (!pw_opt) {
-                    fprintf(stderr, "uz: out of memory\n");
-                    return 126;
-                }
-                argv[i++] = pw_opt;
-            } else {
+            if (!(password && *password)) {
                 argv[i++] = "-p-";
             }
             argv[i++] = (char *)path;
             argv[i] = NULL;
-            rc = run(argv, 0);
-            free(pw_opt);
-            return rc;
+            return run_with_password(argv, 0, password);
         }
         if (uz_command_exists("lsar")) {
             argv[i++] = "lsar";
-            if (password && *password) {
-                argv[i++] = "-p";
-                argv[i++] = (char *)password;
-            } else {
+            if (!(password && *password)) {
                 argv[i++] = "-p";
                 argv[i++] = "";
             }
             argv[i++] = (char *)path;
             argv[i] = NULL;
-            return run(argv, 0);
+            return run_with_password(argv, 0, password);
         }
         break;
 
@@ -676,19 +680,7 @@ static int list_archive(const uz_archive_t *arc, const char *path,
 
     default:
         if (arc->is_tar_wrapped) {
-            const char *filter = tar_filter(arc->format);
-            argv[i++] = "tar";
-            if (tar_is_gnu()) {
-                argv[i++] = "--force-local";
-            }
-            argv[i++] = "-tf";
-            argv[i++] = (char *)path;
-            if (filter) {
-                argv[i++] = "-I";
-                argv[i++] = (char *)filter;
-            }
-            argv[i] = NULL;
-            return run(argv, 0);
+            return list_tar_stream(arc->format, path, 0, 0);
         }
         if (arc->format == UZ_FORMAT_UNKNOWN) {
             break;
@@ -712,49 +704,17 @@ static int list_archive(const uz_archive_t *arc, const char *path,
     }
     argv[i++] = (char *)tool;
     argv[i++] = "l";
-    if (password && *password) {
-        pw_opt = password_option(password);
-        if (!pw_opt) {
-            fprintf(stderr, "uz: out of memory\n");
-            return 126;
-        }
-        argv[i++] = pw_opt;
-    }
     argv[i++] = (char *)path;
     argv[i] = NULL;
-    rc = run(argv, 0);
-    free(pw_opt);
-    return rc;
+    return run_with_password(argv, 0, password);
 }
 
 static int test_stream(const char *path, uz_format_t fmt, int quiet)
 {
     char *argv[4];
     int i = 0;
-    const char *tool;
-
-    switch (fmt) {
-    case UZ_FORMAT_GZIP:
-    case UZ_FORMAT_COMPRESS:
-        tool = "gzip";
-        break;
-    case UZ_FORMAT_BZIP2:
-        tool = "bzip2";
-        break;
-    case UZ_FORMAT_XZ:
-    case UZ_FORMAT_LZMA:
-        tool = "xz";
-        break;
-    case UZ_FORMAT_ZSTD:
-        tool = "zstd";
-        break;
-    case UZ_FORMAT_LZ4:
-        tool = "lz4";
-        break;
-    case UZ_FORMAT_LZIP:
-        tool = "lzip";
-        break;
-    default:
+    const char *tool = decompress_tool(fmt);
+    if (!tool) {
         return -1;
     }
 
@@ -769,7 +729,6 @@ static int test_archive(const uz_archive_t *arc, const char *path,
                         int quiet, const char *password)
 {
     char *argv[10];
-    char *pw_opt = NULL;
     int i = 0;
     int rc;
     int zipfd = -1;
@@ -791,16 +750,13 @@ static int test_archive(const uz_archive_t *arc, const char *path,
         }
         argv[i++] = "unzip";
         argv[i++] = "-t";
-        if (password && *password) {
-            argv[i++] = "-P";
-            argv[i++] = (char *)password;
-        } else {
+        if (!(password && *password)) {
             argv[i++] = "-P";
             argv[i++] = "";
         }
         argv[i++] = zpath;
         argv[i] = NULL;
-        rc = run_unzip(argv, quiet);
+        rc = run_with_password(argv, quiet, password);
         if (zipfd >= 0) {
             close(zipfd);
         }
@@ -815,34 +771,22 @@ static int test_archive(const uz_archive_t *arc, const char *path,
             argv[i++] = "unrar";
             argv[i++] = "t";
             argv[i++] = (char *)path;
-            if (password && *password) {
-                pw_opt = password_option(password);
-                if (!pw_opt) {
-                    fprintf(stderr, "uz: out of memory\n");
-                    return 126;
-                }
-                argv[i++] = pw_opt;
-            } else {
+            if (!(password && *password)) {
                 argv[i++] = "-p-";
             }
             argv[i] = NULL;
-            rc = run(argv, quiet);
-            free(pw_opt);
-            return rc;
+            return run_with_password(argv, quiet, password);
         }
         if (uz_command_exists("lsar")) {
             argv[i++] = "lsar";
             argv[i++] = "-t";
-            if (password && *password) {
-                argv[i++] = "-p";
-                argv[i++] = (char *)password;
-            } else {
+            if (!(password && *password)) {
                 argv[i++] = "-p";
                 argv[i++] = "";
             }
             argv[i++] = (char *)path;
             argv[i] = NULL;
-            return run(argv, quiet);
+            return run_with_password(argv, quiet, password);
         }
         break;
 
@@ -861,19 +805,7 @@ static int test_archive(const uz_archive_t *arc, const char *path,
 
     default:
         if (arc->is_tar_wrapped) {
-            const char *filter = tar_filter(arc->format);
-            argv[i++] = "tar";
-            if (tar_is_gnu()) {
-                argv[i++] = "--force-local";
-            }
-            argv[i++] = "-tf";
-            argv[i++] = (char *)path;
-            if (filter) {
-                argv[i++] = "-I";
-                argv[i++] = (char *)filter;
-            }
-            argv[i] = NULL;
-            return run_discard_stdout(argv, quiet);
+            return list_tar_stream(arc->format, path, quiet, 1);
         }
         if (arc->format == UZ_FORMAT_UNKNOWN) {
             break;
@@ -888,19 +820,9 @@ static int test_archive(const uz_archive_t *arc, const char *path,
     }
     argv[i++] = (char *)tool;
     argv[i++] = "t";
-    if (password && *password) {
-        pw_opt = password_option(password);
-        if (!pw_opt) {
-            fprintf(stderr, "uz: out of memory\n");
-            return 126;
-        }
-        argv[i++] = pw_opt;
-    }
     argv[i++] = (char *)path;
     argv[i] = NULL;
-    rc = run(argv, quiet);
-    free(pw_opt);
-    return rc;
+    return run_with_password(argv, quiet, password);
 }
 
 static char *path_dirname(const char *path)
@@ -1078,29 +1000,8 @@ int uz_probe_tar_stream(const uz_archive_t *arc, const char *path)
         return 0;
     }
 
-    const char *tool = NULL;
-    switch (arc->format) {
-    case UZ_FORMAT_GZIP:
-    case UZ_FORMAT_COMPRESS:
-        tool = "gzip";
-        break;
-    case UZ_FORMAT_BZIP2:
-        tool = "bzip2";
-        break;
-    case UZ_FORMAT_XZ:
-    case UZ_FORMAT_LZMA:
-        tool = "xz";
-        break;
-    case UZ_FORMAT_ZSTD:
-        tool = "zstd";
-        break;
-    case UZ_FORMAT_LZ4:
-        tool = "lz4";
-        break;
-    case UZ_FORMAT_LZIP:
-        tool = "lzip";
-        break;
-    default:
+    const char *tool = decompress_tool(arc->format);
+    if (!tool) {
         return 0;
     }
 

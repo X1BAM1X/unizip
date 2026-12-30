@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
+
 #include "detect.h"
 #include "extract.h"
 #include "unizip.h"
@@ -8,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
 #include <unistd.h>
 
 static void usage(FILE *out, const char *prog)
@@ -25,6 +29,8 @@ static void usage(FILE *out, const char *prog)
             "  -q, --quiet        suppress tool output\n"
             "  -v, --verbose      show detected format and executed commands\n"
             "  -p, --password PW  password for encrypted archives\n"
+            "      --password-file FILE  read password from FILE\n"
+            "      --password-stdin      read password from standard input\n"
             "  -h, --help         show this help\n"
             "  -V, --version      show version\n"
             "\n"
@@ -40,9 +46,64 @@ static void usage(FILE *out, const char *prog)
             prog);
 }
 
+static char *read_password_line(FILE *fp)
+{
+    size_t cap = 256;
+    size_t len = 0;
+    char *buf = malloc(cap);
+    if (!buf) {
+        return NULL;
+    }
+
+    int c;
+    while ((c = fgetc(fp)) != EOF) {
+        if (c == '\n') {
+            break;
+        }
+        if (len + 1 >= cap) {
+            size_t new_cap = cap * 2;
+            char *nb = realloc(buf, new_cap);
+            if (!nb) {
+                free(buf);
+                return NULL;
+            }
+            buf = nb;
+            cap = new_cap;
+        }
+        buf[len++] = (char)c;
+    }
+    if (len > 0 && buf[len - 1] == '\r') {
+        len--;
+    }
+    buf[len] = '\0';
+    return buf;
+}
+
+static char *read_password_stdin(void)
+{
+    if (!isatty(STDIN_FILENO)) {
+        return read_password_line(stdin);
+    }
+
+    struct termios old_tio;
+    struct termios new_tio;
+    if (tcgetattr(STDIN_FILENO, &old_tio) != 0) {
+        return read_password_line(stdin);
+    }
+    new_tio = old_tio;
+    new_tio.c_lflag &= (tcflag_t)~ECHO;
+    tcsetattr(STDIN_FILENO, TCSANOW, &new_tio);
+    fprintf(stderr, "Password: ");
+    char *pw = read_password_line(stdin);
+    tcsetattr(STDIN_FILENO, TCSANOW, &old_tio);
+    fprintf(stderr, "\n");
+    return pw;
+}
+
 static int parse_args(int argc, char **argv, const char **archive,
                       const char **dest, int *force, int *quiet, int *verbose,
-                      uz_mode_t *mode, const char **password)
+                      uz_mode_t *mode, const char **password,
+                      char **password_owned)
 {
     int options_done = 0;
     int dest_set = 0;
@@ -54,6 +115,7 @@ static int parse_args(int argc, char **argv, const char **archive,
     *verbose = 0;
     *mode = UZ_MODE_EXTRACT;
     *password = NULL;
+    *password_owned = NULL;
 
     for (int i = 1; i < argc; i++) {
         char *arg = argv[i];
@@ -101,9 +163,48 @@ static int parse_args(int argc, char **argv, const char **archive,
                     fprintf(stderr, "uz: option '%s' needs a password\n", arg);
                     return -1;
                 }
+                free(*password_owned);
+                *password_owned = NULL;
                 *password = argv[i];
             } else if (strncmp(arg, "--password=", 11) == 0) {
+                free(*password_owned);
+                *password_owned = NULL;
                 *password = arg + 11;
+            } else if (strcmp(arg, "--password-file") == 0 ||
+                       strncmp(arg, "--password-file=", 16) == 0) {
+                const char *pwfile;
+                if (arg[15] == '=') {
+                    pwfile = arg + 16;
+                } else {
+                    if (++i >= argc) {
+                        fprintf(stderr, "uz: option '%s' needs a file\n", arg);
+                        return -1;
+                    }
+                    pwfile = argv[i];
+                }
+                FILE *fp = fopen(pwfile, "r");
+                if (!fp) {
+                    perror(pwfile);
+                    return -1;
+                }
+                char *pw = read_password_line(fp);
+                fclose(fp);
+                if (!pw) {
+                    fprintf(stderr, "uz: out of memory\n");
+                    return -1;
+                }
+                free(*password_owned);
+                *password_owned = pw;
+                *password = pw;
+            } else if (strcmp(arg, "--password-stdin") == 0) {
+                char *pw = read_password_stdin();
+                if (!pw) {
+                    fprintf(stderr, "uz: cannot read password\n");
+                    return -1;
+                }
+                free(*password_owned);
+                *password_owned = pw;
+                *password = pw;
             } else {
                 fprintf(stderr, "uz: unknown option '%s'\n", arg);
                 usage(stderr, argv[0]);
@@ -160,10 +261,12 @@ int main(int argc, char **argv)
     int verbose = 0;
     uz_mode_t mode = UZ_MODE_EXTRACT;
     const char *password = NULL;
+    char *owned_password = NULL;
 
     int parsed = parse_args(argc, argv, &archive, &dest, &force, &quiet,
-                            &verbose, &mode, &password);
+                            &verbose, &mode, &password, &owned_password);
     if (parsed != 0) {
+        free(owned_password);
         return parsed > 0 ? 0 : 1;
     }
 
@@ -174,6 +277,7 @@ int main(int argc, char **argv)
         normalized = malloc(need);
         if (!normalized) {
             fprintf(stderr, "uz: out of memory\n");
+            free(owned_password);
             return 1;
         }
         snprintf(normalized, need, "./%s", archive);
@@ -183,6 +287,7 @@ int main(int argc, char **argv)
     if (access(archive, R_OK) != 0) {
         perror(archive);
         free(normalized);
+        free(owned_password);
         return UZ_EXIT_FAILURE;
     }
 
@@ -201,6 +306,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "uz: unknown or unsupported archive format: %s\n",
                     archive);
             free(normalized);
+            free(owned_password);
             return UZ_EXIT_TOOL_MISSING;
         }
         if (verbose) {
@@ -219,6 +325,7 @@ int main(int argc, char **argv)
         if (!auto_dest) {
             fprintf(stderr, "uz: out of memory\n");
             free(normalized);
+            free(owned_password);
             return UZ_EXIT_INTERNAL;
         }
         dest = auto_dest;
@@ -228,5 +335,6 @@ int main(int argc, char **argv)
                         password);
     free(auto_dest);
     free(normalized);
+    free(owned_password);
     return map_status(rc);
 }

@@ -232,7 +232,9 @@ uz [选项] <压缩包> [目标目录]
 | `-f, --force` | 覆盖已存在的文件（默认跳过已存在的文件） |
 | `-l, --list` | 列出压缩包内容 |
 | `-t, --test` | 测试压缩包完整性 |
-| `-p, --password STR` | 压缩包密码（适用于 zip、7z、rar） |
+| `-p, --password STR` | 压缩包密码（适用于 zip、7z、rar；会出现在 uz 自身命令行参数里） |
+| `--password-file FILE` | 从文件读取密码 |
+| `--password-stdin` | 从标准输入读取密码（终端下会关闭回显提示输入） |
 | `-q, --quiet` | 抑制外部命令输出 |
 | `-v, --verbose` | 显示识别出的格式和实际执行的命令（密码显示为 `***`） |
 | `-h, --help` | 显示帮助 |
@@ -287,6 +289,8 @@ uz -q package.zip out/
 uz -p mypassword archive.zip
 uz --password mypassword archive.7z
 uz -p mypassword archive.rar
+uz --password-file ~/.archive-password archive.zip
+printf '%s\n' "$PW" | uz --password-stdin -t archive.7z
 
 # 多卷压缩包自动读取
 uz archive.zip.001 out/
@@ -301,7 +305,7 @@ uz archive.7z.001 out/
 4. 解压时按需创建目标目录；未指定目标时，默认使用压缩包旁边与压缩包同名的目录。
 5. 对于裸压缩流，将解压结果写入目标目录下去掉压缩扩展名后的文件。
 6. 对于 `.001` 多卷压缩包，自动检测并交给 7z 读取全部分卷。
-7. 如果提供了密码，传递给解压命令进行解密。
+7. 提供了密码时，通过 pty 喂给解压命令进行解密，不写入子进程 argv。
 
 整个程序不解析压缩包内部结构，也不自己实现解压算法，因此行为基本与系统命令一致。
 
@@ -337,15 +341,15 @@ unizip/
 ## 已知限制
 
 - 裸压缩流没有多文件清单：`-l` 只输出解压后的文件名，`-t` 调用对应解压器做完整性校验。
-- `-f` 影响 zip、7z、rar、unar、tar 和裸压缩流；不加时跳过已存在的文件（tar 使用 GNU tar 的 `--skip-old-files`）。跳过已存在文件仍然返回 0。
-- 常见压缩 tar（gzip、bzip2、xz、compress）交给 tar 自动识别；zstd、lz4、lzip 使用 `tar -I`，需要 GNU tar，BusyBox tar 可能不支持。`--force-local` 和 `--skip-old-files` 同样是 GNU tar 选项。
-- 未提供 `-p` 时，加密压缩包会直接失败而不是等待输入（zip 用 `-P ""`，rar 用 `-p-`，unar/lsar 用 `-p ""`，子进程 stdin 接到 `/dev/null`）。
-- 密码会作为命令行参数传给外部工具，运行时可能被同一用户通过进程列表或 `/proc` 看到；`uz` 不存储密码，`-v` 会打码。
+- `-f` 影响 zip、7z、rar、unar、tar 和裸压缩流；不加时跳过已存在的文件（tar 使用 GNU tar 的 `--skip-old-files`，非 GNU tar 可能仍会覆盖）。跳过已存在文件仍然返回 0。
+- 压缩 tar 由 `uz` 解压后通过管道喂给 `tar -xf -` / `tar -tf -`，不依赖 GNU tar。普通 tar 文件名含 `:` 以及 `--skip-old-files` 仍依赖 GNU tar 选项。
+- 未提供密码时，加密压缩包会直接失败而不是等待输入（zip 用 `-P ""`，rar 用 `-p-`，unar/lsar 用 `-p ""`，子进程 stdin 接到 `/dev/null`）。
+- 密码不再作为子进程参数传递，而是通过伪终端喂给工具。但 `-p PASSWORD` 仍会出现在 `uz` 自身的命令行参数和 shell 历史中；建议改用 `--password-file` 或 `--password-stdin`。`uz` 不存储密码，`-v` 不会打印密码。
 - rar 在 `unrar` 为非自由实现时优先使用；检测到 `unrar-free` 时回退到 `unar`/`lsar` 或 7z。
 - `.part1.rar` 这类分卷交给 `unrar` 处理；默认目录名会去掉 `partN` 后缀。
 - `-t` 对 tar 系列只丢弃标准输出，因此解压器的错误默认可见；加 `-q` 才会一起静默。
 - 压缩 tar 通过扩展名或解压后探测 tar 头来识别，不依赖后缀。
-- 不支持交互式输入，密码必须用 `-p` 提供。
+- 未提供密码时加密压缩包直接失败；可用 `-p`、`--password-file` 或 `--password-stdin`。
 - 依赖系统命令，不同发行版上同名命令的参数兼容性可能略有差异。
 - 对未知格式会尝试调用 7z，因此非压缩文件也会得到 7z 的报错信息。
 

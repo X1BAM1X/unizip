@@ -1,4 +1,4 @@
-.TH UZ 1 "2026-12-30" "uz 0.1.3" "User Commands"
+.TH UZ 1 "2026-12-30" "uz 0.1.4" "User Commands"
 .SH NAME
 uz \- unified archive extraction dispatcher
 .SH SYNOPSIS
@@ -50,11 +50,19 @@ Suppress output from external commands.
 .TP
 .BR \-v ", " \-\-verbose
 Print the detected format and the exact command lines executed.
-Password arguments are shown as
-.BR *** .
+Passwords are never included in displayed commands.
 .TP
 .BR \-p ", " \-\-password " " \fIPW\fR
-Password for encrypted zip, 7z and rar archives.
+Password for encrypted zip, 7z and rar archives. The value appears in
+.BR uz 's
+own process arguments and shell history.
+.TP
+.BR \-\-password-file " " \fIFILE\fR
+Read the password from
+.IR FILE .
+.TP
+.BR \-\-password-stdin
+Read the password from standard input. On a terminal, the prompt disables echo.
 .TP
 .BR \-h ", " \-\-help
 Show help.
@@ -100,27 +108,31 @@ reads no configuration files, keeps no state and performs no network access.
 It invokes commands found in
 .BR PATH .
 .PP
-Common compressed tar streams are left to
-.BR tar 's
-own compression detection. zstd, lz4 and lzip streams use
-.BR tar " " \-I
-and require GNU tar. GNU tar is also used for
-.B \-\-force-local
-and
-.B \-\-skip-old-files .
-.SH SECURITY
-Passwords are passed to external tools as command-line arguments and may be
-visible to other processes of the same user through process listings or
-.IR /proc .
+Compressed tar streams are decompressed by
 .B uz
-does not store passwords. Verbose output masks them as
-.BR *** .
-.PP
-Standard input for child processes is connected to
-.IR /dev/null ,
-so encrypted archives fail instead of waiting for a password when
+and piped into
+.BR "tar -xf -" .
+Plain tar names containing
+.B :
+and
+.B \-\-skip-old-files
+use GNU tar options.
+.SH SECURITY
+Passwords are delivered to external tools through a pseudo-terminal and are not
+placed in child command-line arguments. A password passed with
 .B \-p
-is not supplied.
+is still visible in
+.BR uz 's
+own process arguments and shell history; prefer
+.B \-\-password-file
+or
+.B \-\-password-stdin .
+.B uz
+does not store passwords.
+.PP
+Child standard input is connected to
+.IR /dev/null .
+Encrypted archives fail instead of waiting for a password when none is supplied.
 .SH SEE ALSO
 .BR tar (1),
 .BR unzip (1),

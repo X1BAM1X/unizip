@@ -604,11 +604,17 @@ fi
 if [ -f "$ARC/enc.7z" ]; then
     "$UZ" -v -q -p pw123 -l "$ARC/enc.7z" >"$OUT/v.out" 2>"$OUT/v.err"
     if grep -q 'uz: exec:' "$OUT/v.err" &&
-       grep -qF '***' "$OUT/v.err" &&
        ! grep -q 'pw123' "$OUT/v.err"; then
-        ok "verbose password masking"
+        ok "verbose trace hides password"
     else
-        bad "verbose password masking"
+        bad "verbose trace hides password"
+    fi
+    printf 'pw123\n' > "$TMP/pwfile"
+    if "$UZ" -q --password-file "$TMP/pwfile" -t "$ARC/enc.7z" >/dev/null 2>&1 &&
+       printf 'pw123\n' | "$UZ" -q --password-stdin -t "$ARC/enc.7z" >/dev/null 2>&1; then
+        ok "password file and stdin"
+    else
+        bad "password file and stdin"
     fi
 fi
 
