@@ -250,7 +250,7 @@ uz [选项] <压缩包> [目标目录]
 | 1 | 参数或用法错误 |
 | 2 | 解压、列表或完整性测试失败 |
 | 3 | 缺少所需的系统命令 |
-| 4 | 内部错误（内存、fork、I/O 等） |
+| 4 | 内部错误（内存分配、fork、进程创建等） |
 
 因此脚本里不需要分别判断 `unzip` 返回 1、`tar` 返回 2、`unrar` 返回 3。
 
@@ -337,9 +337,9 @@ unizip/
 ## 已知限制
 
 - 裸压缩流没有多文件清单：`-l` 只输出解压后的文件名，`-t` 调用对应解压器做完整性校验。
-- `-f` 影响 zip、7z、rar、unar 和裸压缩流；不加时跳过已存在的文件。`tar` 的覆盖行为由它自己决定。
-- 常见压缩 tar（gzip、bzip2、xz、compress）交给 tar 自动识别；zstd、lz4、lzip 使用 `tar -I`，需要 GNU tar，BusyBox tar 可能不支持。
-- 未提供 `-p` 时，子进程 stdin 接到 `/dev/null`，加密 zip/7z/rar 会直接失败而不是等待输入；rar 还会收到 `-p-`。
+- `-f` 影响 zip、7z、rar、unar、tar 和裸压缩流；不加时跳过已存在的文件（tar 使用 GNU tar 的 `--skip-old-files`）。跳过已存在文件仍然返回 0。
+- 常见压缩 tar（gzip、bzip2、xz、compress）交给 tar 自动识别；zstd、lz4、lzip 使用 `tar -I`，需要 GNU tar，BusyBox tar 可能不支持。`--force-local` 和 `--skip-old-files` 同样是 GNU tar 选项。
+- 未提供 `-p` 时，加密压缩包会直接失败而不是等待输入（zip 用 `-P ""`，rar 用 `-p-`，unar/lsar 用 `-p ""`，子进程 stdin 接到 `/dev/null`）。
 - 密码会作为命令行参数传给外部工具，运行时可能被同一用户通过进程列表或 `/proc` 看到；`uz` 不存储密码，`-v` 会打码。
 - rar 在 `unrar` 为非自由实现时优先使用；检测到 `unrar-free` 时回退到 `unar`/`lsar` 或 7z。
 - `.part1.rar` 这类分卷交给 `unrar` 处理；默认目录名会去掉 `partN` 后缀。

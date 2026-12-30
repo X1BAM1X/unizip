@@ -20,15 +20,21 @@ history. Verbose mode (`-v`) masks passwords as `***`, but that only affects
 To keep passwords out of shell history:
 
 ```bash
-read -rsp 'Password: ' PW; echo
+IFS= read -rsp 'Password: ' PW; echo
 uz -p "$PW" archive.zip
 unset PW
 ```
+
+`IFS=` keeps leading and trailing spaces in the password intact.
 
 If the password must not appear in process arguments either, avoid passing it
 on the command line and use an external wrapper that talks to the tool through
 a pty. `uz` does not implement that because the supported tools handle prompts
 differently.
+
+`uz` locates external tools through `PATH`. In an untrusted environment, a
+malicious `unzip`, `7z`, `unrar`, `unar`, or `lsar` earlier in `PATH` could
+receive the password. Run `uz` with a trusted `PATH`.
 
 Child standard input is connected to `/dev/null`. Encrypted archives without
 `-p` therefore fail instead of waiting for interactive input.

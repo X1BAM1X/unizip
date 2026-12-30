@@ -194,7 +194,7 @@ done
 
 # ---- unknown format fallback ---------------------------------------------
 
-if [ -f "$ARC/sample.ar" ]; then
+if [ -f "$ARC/sample.ar" ] && [ -n "$SZ" ]; then
     if "$UZ" -l "$ARC/sample.ar" >/dev/null 2>&1; then ok "unknown list"; else bad "unknown list"; fi
     if "$UZ" -t "$ARC/sample.ar" >/dev/null 2>&1; then ok "unknown test"; else bad "unknown test"; fi
     rm -rf "$OUT/unknown"
@@ -205,7 +205,7 @@ if [ -f "$ARC/sample.ar" ]; then
         bad "unknown extract"
     fi
 else
-    skip "unknown fallback (ar unavailable)"
+    skip "unknown fallback (ar or 7z unavailable)"
 fi
 
 # ---- passwords ------------------------------------------------------------
@@ -279,6 +279,155 @@ if [ -f "$ARC/bare.txt.gz" ]; then
     else
         bad "bare stream overwrite with -f"
     fi
+fi
+
+# ---- tar and path edge cases ---------------------------------------------
+
+if [ -f "$ARC/plain.tar.gz" ]; then
+    rm -rf "$OUT/tarforce"
+    "$UZ" -q -o "$OUT/tarforce" "$ARC/plain.tar.gz" >/dev/null 2>&1
+    printf 'changed\n' > "$OUT/tarforce/src/a.txt"
+    "$UZ" -q -o "$OUT/tarforce" "$ARC/plain.tar.gz" >/dev/null 2>&1
+    if [ "$(cat "$OUT/tarforce/src/a.txt")" = "changed" ]; then
+        ok "tar skips existing without -f"
+    else
+        bad "tar skips existing without -f"
+    fi
+    "$UZ" -q -f -o "$OUT/tarforce" "$ARC/plain.tar.gz" >/dev/null 2>&1
+    if cmp -s "$SRC/a.txt" "$OUT/tarforce/src/a.txt"; then
+        ok "tar overwrite with -f"
+    else
+        bad "tar overwrite with -f"
+    fi
+
+    cp "$ARC/plain.tar.gz" "$TMP/backup-12:30.tar.gz"
+    if "$UZ" -q -l "$TMP/backup-12:30.tar.gz" >/dev/null 2>&1 &&
+       "$UZ" -q -t "$TMP/backup-12:30.tar.gz" >/dev/null 2>&1; then
+        ok "tar filename with colon (list/test)"
+    else
+        bad "tar filename with colon (list/test)"
+    fi
+    rm -rf "$OUT/colon"
+    if "$UZ" -q -o "$OUT/colon" "$TMP/backup-12:30.tar.gz" >/dev/null 2>&1 &&
+       cmp -s "$SRC/a.txt" "$OUT/colon/src/a.txt"; then
+        ok "tar filename with colon (extract)"
+    else
+        bad "tar filename with colon (extract)"
+    fi
+
+    cp "$ARC/plain.tar.gz" "$TMP/A.TAR.GZ"
+    rm -rf "$OUT/upper"
+    if "$UZ" -q -o "$OUT/upper" "$TMP/A.TAR.GZ" >/dev/null 2>&1 &&
+       cmp -s "$SRC/a.txt" "$OUT/upper/src/a.txt"; then
+        ok "uppercase tar.gz suffix"
+    else
+        bad "uppercase tar.gz suffix"
+    fi
+fi
+
+if [ -f "$ARC/bare.txt.gz" ]; then
+    cp "$ARC/bare.txt.gz" "$TMP/data"
+    cp "$TMP/data" "$TMP/data.saved"
+    ( cd "$TMP" && "$UZ" -q -f ./data >/dev/null 2>&1 )
+    if cmp -s "$TMP/data" "$TMP/data.saved" &&
+       [ -f "$TMP/data.out" ] && cmp -s "$TMP/data.out" "$SRC/a.txt"; then
+        ok "output does not overwrite input archive"
+    else
+        bad "output does not overwrite input archive"
+    fi
+
+    cp "$ARC/bare.txt.gz" "$TMP/log.001"
+    rm -rf "$OUT/log001"
+    if "$UZ" -q -o "$OUT/log001" "$TMP/log.001" >/dev/null 2>&1 &&
+       cmp -s "$SRC/a.txt" "$OUT/log001/log"; then
+        ok "gzip named .001 is not treated as split"
+    else
+        bad "gzip named .001 is not treated as split"
+    fi
+
+    gzip -c "$SRC/a.txt" > "$TMP/perm.gz"
+    chmod 600 "$TMP/perm.gz"
+    rm -rf "$OUT/perm"
+    "$UZ" -q -o "$OUT/perm" "$TMP/perm.gz" >/dev/null 2>&1
+    if [ "$(stat -c %a "$OUT/perm/perm" 2>/dev/null)" = "600" ]; then
+        ok "bare output preserves source mode"
+    else
+        bad "bare output preserves source mode"
+    fi
+
+    long=$(head -c 245 /dev/zero | tr '\0' a)
+    gzip -c "$SRC/a.txt" > "$TMP/$long.gz"
+    rm -rf "$OUT/longname"
+    if "$UZ" -q -o "$OUT/longname" "$TMP/$long.gz" >/dev/null 2>&1 &&
+       cmp -s "$SRC/a.txt" "$OUT/longname/$long"; then
+        ok "long output filename"
+    else
+        bad "long output filename"
+    fi
+fi
+
+if [ -n "$SZ" ]; then
+    mkdir -p "$TMP/wild"
+    printf 'WRONG\n' > "$TMP/wild/a1.txt"
+    printf 'RIGHT\n' > "$TMP/wild/a2.txt"
+    ( cd "$TMP/wild" && "$SZ" a -tzip a1.zip a1.txt >/dev/null 2>&1 &&
+      "$SZ" a -tzip a2tmp.zip a2.txt >/dev/null 2>&1 &&
+      mv a2tmp.zip 'a[1].zip' )
+    rm -rf "$OUT/wild"
+    if "$UZ" -q -o "$OUT/wild" "$TMP/wild/a[1].zip" >/dev/null 2>&1 &&
+       cmp -s "$TMP/wild/a2.txt" "$OUT/wild/a2.txt" &&
+       [ ! -e "$OUT/wild/a1.txt" ] &&
+       "$UZ" -l "$TMP/wild/a[1].zip" >/dev/null 2>&1 &&
+       "$UZ" -t "$TMP/wild/a[1].zip" >/dev/null 2>&1; then
+        ok "zip archive name with lowercase glob characters"
+    else
+        bad "zip archive name with lowercase glob characters"
+    fi
+fi
+
+# v7 and empty tar detection
+if have tar; then
+    printf 'v7\n' > "$TMP/v7.txt"
+    if tar --format=v7 -cf "$TMP/v7.tar" -C "$TMP" v7.txt 2>/dev/null; then
+        "$UZ" -v -q -l "$TMP/v7.tar" >"$TMP/v7.out" 2>&1
+        if grep -q 'detected as tar' "$TMP/v7.out"; then
+            ok "v7 tar detected by checksum"
+        else
+            bad "v7 tar detected by checksum"
+        fi
+    else
+        skip "v7 tar detection (tar lacks --format=v7)"
+    fi
+    if tar -cf "$TMP/empty.tar" --files-from /dev/null 2>/dev/null; then
+        rm -rf "$OUT/emptytar"
+        if "$UZ" -q -o "$OUT/emptytar" "$TMP/empty.tar" >/dev/null 2>&1 &&
+           "$UZ" -q -l "$TMP/empty.tar" >/dev/null 2>&1 &&
+           "$UZ" -q -t "$TMP/empty.tar" >/dev/null 2>&1; then
+            ok "empty tar is accepted"
+        else
+            bad "empty tar is accepted"
+        fi
+    else
+        skip "empty tar test (tar unavailable)"
+    fi
+fi
+
+# empty zip is a valid archive
+{ printf 'PK\005\006'; head -c 18 /dev/zero; } > "$TMP/empty.zip"
+rm -rf "$OUT/emptyzip"
+if "$UZ" -q -o "$OUT/emptyzip" "$TMP/empty.zip" >/dev/null 2>&1 &&
+   "$UZ" -q -l "$TMP/empty.zip" >/dev/null 2>&1 &&
+   "$UZ" -q -t "$TMP/empty.zip" >/dev/null 2>&1; then
+    ok "empty zip is accepted"
+else
+    bad "empty zip is accepted"
+fi
+
+"$UZ" -q -o '' "$ARC/bare.txt.gz" >"$OUT/emptydest.out" 2>"$OUT/emptydest.err"
+if [ $? -eq 1 ] && [ -s "$OUT/emptydest.err" ]; then
+    ok "empty destination is rejected with a message"
+else
+    bad "empty destination is rejected with a message"
 fi
 
 # ---- atomic bare output ---------------------------------------------------

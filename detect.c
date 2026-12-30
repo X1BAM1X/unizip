@@ -42,11 +42,51 @@ static int looks_like_tar(const char *path)
     };
 
     for (size_t i = 0; suffixes[i]; i++) {
-        if (uz_ends_with(name, suffixes[i])) {
+        if (uz_ends_with_ci(name, suffixes[i])) {
             return 1;
         }
     }
     return 0;
+}
+
+static int tar_checksum_ok(const uz_archive_t *arc)
+{
+    if (arc->magic_len < 512) {
+        return 0;
+    }
+
+    int all_zero = 1;
+    for (size_t i = 0; i < 512; i++) {
+        if (arc->magic[i] != 0) {
+            all_zero = 0;
+            break;
+        }
+    }
+    if (all_zero) {
+        return 1;
+    }
+
+    unsigned long stored = 0;
+    for (size_t i = 148; i < 156; i++) {
+        unsigned char c = arc->magic[i];
+        if (c == '\0' || c == ' ') {
+            continue;
+        }
+        if (c < '0' || c > '7') {
+            return 0;
+        }
+        stored = stored * 8 + (unsigned long)(c - '0');
+    }
+
+    unsigned long sum = 0;
+    for (size_t i = 0; i < 512; i++) {
+        if (i >= 148 && i < 156) {
+            sum += ' ';
+        } else {
+            sum += arc->magic[i];
+        }
+    }
+    return sum == stored;
 }
 
 uz_format_t uz_detect_format(const char *path, uz_archive_t *out)
@@ -95,6 +135,8 @@ uz_format_t uz_detect_format(const char *path, uz_archive_t *out)
         out->format = UZ_FORMAT_LZMA;
     } else if (out->magic_len >= 262 &&
                memcmp(out->magic + 257, "ustar", 5) == 0) {
+        out->format = UZ_FORMAT_TAR;
+    } else if (tar_checksum_ok(out)) {
         out->format = UZ_FORMAT_TAR;
     } else {
         out->format = UZ_FORMAT_UNKNOWN;

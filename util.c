@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #ifndef O_NOFOLLOW
@@ -230,6 +231,29 @@ int uz_ends_with(const char *text, const char *suffix)
     return strcmp(text + text_len - suffix_len, suffix) == 0;
 }
 
+int uz_ends_with_ci(const char *text, const char *suffix)
+{
+    size_t text_len = strlen(text);
+    size_t suffix_len = strlen(suffix);
+
+    if (suffix_len > text_len) {
+        return 0;
+    }
+
+    return strcasecmp(text + text_len - suffix_len, suffix) == 0;
+}
+
+int uz_same_file(const char *a, const char *b)
+{
+    struct stat sa;
+    struct stat sb;
+
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) {
+        return 0;
+    }
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
 const char *uz_basename(const char *path)
 {
     if (!path) {
@@ -261,35 +285,36 @@ char *uz_path_join(const char *dir, const char *name)
     return result;
 }
 
-int uz_run_to_file(char *const argv[], const char *outfile, int quiet)
+int uz_run_to_file(char *const argv[], const char *outfile,
+                   const char *srcpath, int quiet)
 {
     struct stat st;
+    mode_t mode = 0644;
 
     if (lstat(outfile, &st) == 0 && S_ISLNK(st.st_mode)) {
         fprintf(stderr, "uz: refusing to overwrite symlink: %s\n", outfile);
         return ELOOP;
     }
 
-    size_t tmplen = strlen(outfile) + 64;
-    char *tmpfile = malloc(tmplen);
+    if (srcpath && stat(srcpath, &st) == 0) {
+        mode = st.st_mode & 0777;
+    }
+
+    const char *slash = strrchr(outfile, '/');
+    size_t dlen = slash ? (size_t)(slash - outfile + 1) : 0;
+    const char *tmpl = ".uz.tmp.XXXXXX";
+    size_t tlen = strlen(tmpl);
+    char *tmpfile = malloc(dlen + tlen + 1);
     if (!tmpfile) {
         fprintf(stderr, "uz: out of memory\n");
         return 126;
     }
-
-    int fd = -1;
-    for (unsigned i = 0; i < 100; i++) {
-        snprintf(tmpfile, tmplen, "%s.tmp.%ld.%u",
-                 outfile, (long)getpid(), i);
-        fd = open(tmpfile, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
-        if (fd >= 0) {
-            break;
-        }
-        if (errno != EEXIST) {
-            break;
-        }
+    if (dlen) {
+        memcpy(tmpfile, outfile, dlen);
     }
+    memcpy(tmpfile + dlen, tmpl, tlen + 1);
 
+    int fd = mkstemp(tmpfile);
     if (fd < 0) {
         int err = errno;
         errno = err;
@@ -297,6 +322,8 @@ int uz_run_to_file(char *const argv[], const char *outfile, int quiet)
         free(tmpfile);
         return err;
     }
+    (void)fchmod(fd, mode);
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 
     int pipe_to_file[2];
     if (pipe(pipe_to_file) == -1) {

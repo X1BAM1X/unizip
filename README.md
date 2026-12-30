@@ -245,7 +245,7 @@ Without `-o` or a positional destination, container archives are extracted into 
 | 1 | Usage or argument error |
 | 2 | Extraction, listing, or integrity test failed |
 | 3 | A required system command is missing |
-| 4 | Internal error (memory, fork, I/O, and so on) |
+| 4 | Internal error (memory allocation, fork, process setup) |
 
 Scripts no longer need to distinguish `unzip` returning 1, `tar` returning 2, and `unrar` returning 3.
 
@@ -332,9 +332,9 @@ unizip/
 ## Known limitations
 
 - Bare compressed streams have no multi-file listing: `-l` prints the output filename, and `-t` asks the matching decompressor to validate the stream.
-- `-f` affects zip, 7z, rar, unar, and bare streams; without it existing files are skipped. `tar` decides its own overwrite behavior.
-- Common compressed tar streams (gzip, bzip2, xz, compress) rely on tar's own auto-detection. zstd, lz4, and lzip streams use `tar -I`, which requires GNU tar; BusyBox tar may not support those.
-- Without `-p`, child standard input is connected to `/dev/null`, so encrypted zip/7z/rar archives fail immediately instead of waiting for input. rar also receives `-p-`.
+- `-f` affects zip, 7z, rar, unar, tar, and bare streams; without it existing files are skipped (tar uses GNU tar's `--skip-old-files`). Skipping still returns exit status 0.
+- Common compressed tar streams (gzip, bzip2, xz, compress) rely on tar's own auto-detection. zstd, lz4, and lzip streams use `tar -I`, which requires GNU tar; BusyBox tar may not support those. `--force-local` and `--skip-old-files` are also GNU tar options.
+- Without `-p`, encrypted archives fail immediately instead of waiting for input (zip uses `-P ""`, rar uses `-p-`, unar/lsar use `-p ""`, and child stdin is `/dev/null`).
 - Passwords are passed to external tools as command-line arguments and may be visible to other processes of the same user through process listings or `/proc`. `uz` does not store passwords; `-v` masks them.
 - rar uses `unrar` when it is the non-free implementation; `unrar-free` is detected and falls back to `unar`/`lsar` or 7z.
 - `.part1.rar` style volumes are handled by `unrar`; the default directory name strips the `partN` suffix.

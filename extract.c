@@ -5,9 +5,13 @@
 #include "extract.h"
 #include "util.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <unistd.h>
 
 static int trace_commands = 0;
 
@@ -117,24 +121,111 @@ static int run_discard_stdout(char *const argv[], int quiet)
     return uz_run_discard_stdout(argv, quiet);
 }
 
+static int tar_is_gnu(void)
+{
+    static int cached = -1;
+
+    if (cached >= 0) {
+        return cached;
+    }
+
+    cached = 0;
+    FILE *fp = popen("tar --version 2>&1", "r");
+    if (fp) {
+        char buf[256];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+        buf[n] = '\0';
+        pclose(fp);
+        if (strstr(buf, "GNU tar")) {
+            cached = 1;
+        }
+    }
+    return cached;
+}
+
+/* unzip returns 1 for warnings; only an empty zip is treated as success. */
+static int run_unzip(char *const argv[], int quiet)
+{
+    return run(argv, quiet);
+}
+
+static int is_empty_zip(const char *path)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        return 0;
+    }
+    unsigned char hdr[4];
+    size_t n = fread(hdr, 1, sizeof(hdr), fp);
+    fclose(fp);
+    return n == sizeof(hdr) && memcmp(hdr, "PK\x05\x06", 4) == 0;
+}
+
+/*
+ * Info-ZIP treats the archive name as a wildcard pattern. Pass a file
+ * descriptor path instead when the name contains glob characters.
+ */
+static char *zip_safe_path(const char *path, int *fd_out)
+{
+    *fd_out = -1;
+
+    if (strpbrk(path, "*?[") == NULL) {
+        return strdup(path);
+    }
+
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return NULL;
+    }
+
+    char buf[64];
+    snprintf(buf, sizeof(buf), "/proc/self/fd/%d", fd);
+    char *result = strdup(buf);
+    if (!result) {
+        close(fd);
+        return NULL;
+    }
+    *fd_out = fd;
+    return result;
+}
+
 static int handle_zip(const char *path, const char *dest, int force,
                       int quiet, const char *password)
 {
     char *argv[10];
     int i = 0;
 
+    if (is_empty_zip(path)) {
+        return 0;
+    }
+
+    int zipfd = -1;
+    char *zpath = zip_safe_path(path, &zipfd);
+    if (!zpath) {
+        perror(path);
+        return errno ? errno : 1;
+    }
+
     argv[i++] = "unzip";
     argv[i++] = force ? "-o" : "-n";
     if (password && *password) {
         argv[i++] = "-P";
         argv[i++] = (char *)password;
+    } else {
+        argv[i++] = "-P";
+        argv[i++] = "";
     }
-    argv[i++] = (char *)path;
+    argv[i++] = zpath;
     argv[i++] = "-d";
     argv[i++] = (char *)dest;
 
     argv[i] = NULL;
-    return run(argv, quiet);
+    int rc = run_unzip(argv, quiet);
+    if (zipfd >= 0) {
+        close(zipfd);
+    }
+    free(zpath);
+    return rc;
 }
 
 static int handle_7z(const char *path, const char *dest, int force,
@@ -224,6 +315,9 @@ static int handle_rar(const char *path, const char *dest, int force,
         if (password && *password) {
             argv[i++] = "-p";
             argv[i++] = (char *)password;
+        } else {
+            argv[i++] = "-p";
+            argv[i++] = "";
         }
         argv[i++] = (char *)path;
         argv[i] = NULL;
@@ -261,18 +355,25 @@ static const char *tar_filter(uz_format_t fmt)
 }
 
 static int handle_tar(const char *path, const char *dest, int quiet,
-                      uz_format_t fmt)
+                      uz_format_t fmt, int force)
 {
-    char *argv[10];
+    char *argv[12];
     int i = 0;
+    int gnu = tar_is_gnu();
     const char *filter = tar_filter(fmt);
 
     argv[i++] = "tar";
+    if (gnu) {
+        argv[i++] = "--force-local";
+    }
     argv[i++] = "-xf";
     argv[i++] = (char *)path;
     argv[i++] = "-C";
     argv[i++] = (char *)dest;
 
+    if (!force && gnu) {
+        argv[i++] = "--skip-old-files";
+    }
     if (filter) {
         argv[i++] = "-I";
         argv[i++] = (char *)filter;
@@ -306,16 +407,32 @@ static char *stream_out_path(const char *path, const char *dest)
         return NULL;
     }
 
-    if (strcmp(out, path) == 0) {
-        size_t need = strlen(path) + 5;
-        char *fixed = malloc(need);
-        if (!fixed) {
+    if (strcmp(out, path) == 0 || uz_same_file(out, path)) {
+        char *alt = NULL;
+        for (int n = 0; n < 100; n++) {
+            size_t need = strlen(out) + 24;
+            alt = malloc(need);
+            if (!alt) {
+                free(out);
+                return NULL;
+            }
+            if (n == 0) {
+                snprintf(alt, need, "%s.out", out);
+            } else {
+                snprintf(alt, need, "%s.out.%d", out, n);
+            }
+            if (!uz_file_exists(alt)) {
+                break;
+            }
+            free(alt);
+            alt = NULL;
+        }
+        if (!alt) {
             free(out);
             return NULL;
         }
-        snprintf(fixed, need, "%s.out", path);
         free(out);
-        out = fixed;
+        out = alt;
     }
 
     return out;
@@ -346,7 +463,7 @@ static int run_stream(char *const argv[], const char *path, const char *dest,
         return 0;
     }
 
-    rc = uz_run_to_file(argv, outfile, quiet);
+    rc = uz_run_to_file(argv, outfile, path, quiet);
     free(outfile);
     return rc;
 }
@@ -470,6 +587,8 @@ static int list_archive(const uz_archive_t *arc, const char *path,
     char *pw_opt = NULL;
     int i = 0;
     int rc;
+    int zipfd = -1;
+    char *zpath;
     const char *tool;
 
     switch (arc->format) {
@@ -477,15 +596,31 @@ static int list_archive(const uz_archive_t *arc, const char *path,
         if (is_split_archive(path)) {
             break;
         }
+        if (is_empty_zip(path)) {
+            return 0;
+        }
+        zpath = zip_safe_path(path, &zipfd);
+        if (!zpath) {
+            perror(path);
+            return errno ? errno : 1;
+        }
         argv[i++] = "unzip";
         argv[i++] = "-l";
         if (password && *password) {
             argv[i++] = "-P";
             argv[i++] = (char *)password;
+        } else {
+            argv[i++] = "-P";
+            argv[i++] = "";
         }
-        argv[i++] = (char *)path;
+        argv[i++] = zpath;
         argv[i] = NULL;
-        return run(argv, 0);
+        rc = run_unzip(argv, 0);
+        if (zipfd >= 0) {
+            close(zipfd);
+        }
+        free(zpath);
+        return rc;
 
     case UZ_FORMAT_RAR:
         if (is_split_archive(path)) {
@@ -515,6 +650,9 @@ static int list_archive(const uz_archive_t *arc, const char *path,
             if (password && *password) {
                 argv[i++] = "-p";
                 argv[i++] = (char *)password;
+            } else {
+                argv[i++] = "-p";
+                argv[i++] = "";
             }
             argv[i++] = (char *)path;
             argv[i] = NULL;
@@ -527,6 +665,9 @@ static int list_archive(const uz_archive_t *arc, const char *path,
 
     case UZ_FORMAT_TAR:
         argv[i++] = "tar";
+        if (tar_is_gnu()) {
+            argv[i++] = "--force-local";
+        }
         argv[i++] = "-tf";
         argv[i++] = (char *)path;
         argv[i] = NULL;
@@ -536,6 +677,9 @@ static int list_archive(const uz_archive_t *arc, const char *path,
         if (arc->is_tar_wrapped) {
             const char *filter = tar_filter(arc->format);
             argv[i++] = "tar";
+            if (tar_is_gnu()) {
+                argv[i++] = "--force-local";
+            }
             argv[i++] = "-tf";
             argv[i++] = (char *)path;
             if (filter) {
@@ -627,6 +771,8 @@ static int test_archive(const uz_archive_t *arc, const char *path,
     char *pw_opt = NULL;
     int i = 0;
     int rc;
+    int zipfd = -1;
+    char *zpath;
     const char *tool;
 
     switch (arc->format) {
@@ -634,15 +780,31 @@ static int test_archive(const uz_archive_t *arc, const char *path,
         if (is_split_archive(path)) {
             break;
         }
+        if (is_empty_zip(path)) {
+            return 0;
+        }
+        zpath = zip_safe_path(path, &zipfd);
+        if (!zpath) {
+            perror(path);
+            return errno ? errno : 1;
+        }
         argv[i++] = "unzip";
         argv[i++] = "-t";
         if (password && *password) {
             argv[i++] = "-P";
             argv[i++] = (char *)password;
+        } else {
+            argv[i++] = "-P";
+            argv[i++] = "";
         }
-        argv[i++] = (char *)path;
+        argv[i++] = zpath;
         argv[i] = NULL;
-        return run(argv, quiet);
+        rc = run_unzip(argv, quiet);
+        if (zipfd >= 0) {
+            close(zipfd);
+        }
+        free(zpath);
+        return rc;
 
     case UZ_FORMAT_RAR:
         if (is_split_archive(path)) {
@@ -673,6 +835,9 @@ static int test_archive(const uz_archive_t *arc, const char *path,
             if (password && *password) {
                 argv[i++] = "-p";
                 argv[i++] = (char *)password;
+            } else {
+                argv[i++] = "-p";
+                argv[i++] = "";
             }
             argv[i++] = (char *)path;
             argv[i] = NULL;
@@ -685,6 +850,9 @@ static int test_archive(const uz_archive_t *arc, const char *path,
 
     case UZ_FORMAT_TAR:
         argv[i++] = "tar";
+        if (tar_is_gnu()) {
+            argv[i++] = "--force-local";
+        }
         argv[i++] = "-tf";
         argv[i++] = (char *)path;
         argv[i] = NULL;
@@ -694,6 +862,9 @@ static int test_archive(const uz_archive_t *arc, const char *path,
         if (arc->is_tar_wrapped) {
             const char *filter = tar_filter(arc->format);
             argv[i++] = "tar";
+            if (tar_is_gnu()) {
+                argv[i++] = "--force-local";
+            }
             argv[i++] = "-tf";
             argv[i++] = (char *)path;
             if (filter) {
@@ -758,7 +929,7 @@ static int strip_suffix(char *name, const char *suffix)
     size_t suffix_len = strlen(suffix);
 
     if (name_len <= suffix_len ||
-        strcmp(name + name_len - suffix_len, suffix) != 0) {
+        strcasecmp(name + name_len - suffix_len, suffix) != 0) {
         return 0;
     }
 
@@ -785,7 +956,8 @@ static void strip_volume_suffix(char *name)
 
     if (len > 4 && name[len - 4] == '.') {
         if (digits_only(name + len - 3, 3) ||
-            ((name[len - 3] == 'z' || name[len - 3] == 'r') &&
+            ((name[len - 3] == 'z' || name[len - 3] == 'Z' ||
+              name[len - 3] == 'r' || name[len - 3] == 'R') &&
              digits_only(name + len - 2, 2))) {
             name[len - 4] = '\0';
             return;
@@ -793,7 +965,7 @@ static void strip_volume_suffix(char *name)
     }
 
     char *part = strrchr(name, '.');
-    if (part && strncmp(part + 1, "part", 4) == 0 &&
+    if (part && strncasecmp(part + 1, "part", 4) == 0 &&
         part[5] != '\0' && digits_only(part + 5, strlen(part + 5))) {
         *part = '\0';
     }
@@ -914,51 +1086,84 @@ int uz_process(const uz_archive_t *arc, const char *path, const char *dest,
         return test_archive(arc, path, quiet, password);
     }
 
+    int dest_existed = uz_file_exists(dest);
     if (uz_mkdir_p(dest) != 0) {
         perror(dest);
         return 1;
     }
 
-    if (is_split_archive(path)) {
-        if (seven_zip()) {
-            return handle_7z(path, dest, force, quiet, password);
-        }
-        fprintf(stderr, "uz: split archives require 7z\n");
-        return 127;
-    }
-
-    if (arc->is_tar_wrapped) {
-        return handle_tar(path, dest, quiet, arc->format);
-    }
-
+    int rc;
+    int split_container;
     switch (arc->format) {
-        case UZ_FORMAT_ZIP:
-            return handle_zip(path, dest, force, quiet, password);
-        case UZ_FORMAT_RAR:
-            return handle_rar(path, dest, force, quiet, password);
-        case UZ_FORMAT_7Z:
-            return handle_7z(path, dest, force, quiet, password);
-        case UZ_FORMAT_TAR:
-            return handle_tar(path, dest, quiet, UZ_FORMAT_TAR);
-        case UZ_FORMAT_GZIP:
-            return handle_gzip(path, dest, quiet, password, force);
-        case UZ_FORMAT_BZIP2:
-            return handle_bzip2(path, dest, quiet, password, force);
-        case UZ_FORMAT_XZ:
-            return handle_xz(path, dest, quiet, password, force);
-        case UZ_FORMAT_ZSTD:
-            return handle_zstd(path, dest, quiet, password, force);
-        case UZ_FORMAT_LZ4:
-            return handle_lz4(path, dest, quiet, password, force);
-        case UZ_FORMAT_COMPRESS:
-            return handle_compress(path, dest, quiet, password, force);
-        case UZ_FORMAT_LZIP:
-            return handle_lzip(path, dest, quiet, password, force);
-        case UZ_FORMAT_LZMA:
-            return handle_lzma(path, dest, quiet, password, force);
-        default:
-            return handle_7z(path, dest, force, quiet, password);
+    case UZ_FORMAT_ZIP:
+    case UZ_FORMAT_RAR:
+    case UZ_FORMAT_7Z:
+    case UZ_FORMAT_TAR:
+    case UZ_FORMAT_UNKNOWN:
+        split_container = 1;
+        break;
+    default:
+        split_container = 0;
+        break;
     }
+
+    if (is_split_archive(path) && split_container) {
+        if (seven_zip()) {
+            rc = handle_7z(path, dest, force, quiet, password);
+        } else {
+            fprintf(stderr, "uz: split archives require 7z\n");
+            rc = 127;
+        }
+    } else if (arc->is_tar_wrapped) {
+        rc = handle_tar(path, dest, quiet, arc->format, force);
+    } else {
+        switch (arc->format) {
+            case UZ_FORMAT_ZIP:
+                rc = handle_zip(path, dest, force, quiet, password);
+                break;
+            case UZ_FORMAT_RAR:
+                rc = handle_rar(path, dest, force, quiet, password);
+                break;
+            case UZ_FORMAT_7Z:
+                rc = handle_7z(path, dest, force, quiet, password);
+                break;
+            case UZ_FORMAT_TAR:
+                rc = handle_tar(path, dest, quiet, UZ_FORMAT_TAR, force);
+                break;
+            case UZ_FORMAT_GZIP:
+                rc = handle_gzip(path, dest, quiet, password, force);
+                break;
+            case UZ_FORMAT_BZIP2:
+                rc = handle_bzip2(path, dest, quiet, password, force);
+                break;
+            case UZ_FORMAT_XZ:
+                rc = handle_xz(path, dest, quiet, password, force);
+                break;
+            case UZ_FORMAT_ZSTD:
+                rc = handle_zstd(path, dest, quiet, password, force);
+                break;
+            case UZ_FORMAT_LZ4:
+                rc = handle_lz4(path, dest, quiet, password, force);
+                break;
+            case UZ_FORMAT_COMPRESS:
+                rc = handle_compress(path, dest, quiet, password, force);
+                break;
+            case UZ_FORMAT_LZIP:
+                rc = handle_lzip(path, dest, quiet, password, force);
+                break;
+            case UZ_FORMAT_LZMA:
+                rc = handle_lzma(path, dest, quiet, password, force);
+                break;
+            default:
+                rc = handle_7z(path, dest, force, quiet, password);
+                break;
+        }
+    }
+
+    if (rc != 0 && !dest_existed) {
+        rmdir(dest);
+    }
+    return rc;
 }
 
 int is_split_archive(const char *path)

@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-30
+
+### Fixed
+- `tar` respects `-f`; without it existing files are skipped with GNU tar's `--skip-old-files`
+- Bare-stream extraction no longer overwrites the input archive through an equivalent path; inode comparison picks an unused `.out` name
+- Zip archive names containing glob characters are passed through a file descriptor path
+- GNU tar receives `--force-local`, fixing archive names containing `:`
+- Encrypted zip/unar/lsar archives without `-p` fail instead of prompting (`unzip -P ""`, `unar/lsar -p ""`)
+- Bare-stream temporary files use short `mkstemp` names in the same directory
+- Bare-stream output preserves the source file's permission bits
+- Non-container `.001` files (for example gzip) are no longer treated as split archives
+- Tar-wrapped suffix matching is case-insensitive; default destination names strip suffixes case-insensitively
+- Empty `-o ''` / empty positional destination is rejected during argument parsing
+- Empty zip archives return success
+- Tar header checksum detection recognizes v7 and empty tar archives
+- Failed extraction removes a newly created empty destination directory
+- `tests/run.sh` skips the 7z fallback tests when 7z is unavailable
+- Documentation: tar overwrite behavior, skip exit status, I/O exit code, and password notes
+
 ## [0.1.1] - 2026-11-24
 
 ### Fixed

@@ -121,6 +121,11 @@ static int parse_args(int argc, char **argv, const char **archive,
         }
     }
 
+    if (*dest && !**dest) {
+        fprintf(stderr, "uz: destination directory must not be empty\n");
+        return -1;
+    }
+
     if (!*archive) {
         fprintf(stderr, "uz: no archive specified\n");
         usage(stderr, argv[0]);
