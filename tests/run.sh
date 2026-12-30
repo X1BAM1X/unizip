@@ -110,6 +110,7 @@ if have tar; then
     if have zstd; then tar --zstd -cf "$ARC/plain.tar.zst" -C "$TMP" src; fi
     if have lz4; then tar -cf - -C "$TMP" src | lz4 -q > "$ARC/plain.tar.lz4"; fi
     if have lzip; then tar -cf - -C "$TMP" src | lzip -c > "$ARC/plain.tar.lz"; fi
+    if have compress; then tar -cf - -C "$TMP" src | compress -c > "$ARC/plain.tar.Z"; fi
     if have xz; then tar -cf - -C "$TMP" src | xz --format=lzma -c > "$ARC/plain.tar.lzma"; fi
 else
     skip "tar fixtures (tar unavailable)"
@@ -124,6 +125,7 @@ fi
 if have zstd; then zstd -q -c "$SRC/a.txt" > "$ARC/bare.txt.zst"; fi
 if have lz4; then lz4 -q -c "$SRC/a.txt" > "$ARC/bare.txt.lz4"; fi
 if have lzip; then lzip -c "$SRC/a.txt" > "$ARC/bare.txt.lz"; fi
+if have compress; then compress -c "$SRC/a.txt" > "$ARC/bare.txt.Z"; fi
 
 if have ar; then
     ar rcs "$ARC/sample.ar" "$SRC/a.txt"
@@ -136,7 +138,7 @@ fi
 # ---- containers -----------------------------------------------------------
 
 for f in plain.zip plain.7z plain.tar plain.tar.gz plain.tar.bz2 plain.tar.xz \
-         plain.tar.zst plain.tar.lz4 plain.tar.lz plain.tar.lzma; do
+         plain.tar.zst plain.tar.lz4 plain.tar.lz plain.tar.lzma plain.tar.Z; do
     if [ -f "$ARC/$f" ]; then
         extract_container "$f" "$ARC/$f"
     else
@@ -147,7 +149,7 @@ done
 # ---- bare streams ---------------------------------------------------------
 
 for f in bare.txt.gz bare.txt.bz2 bare.txt.xz bare.txt.zst bare.txt.lz4 \
-         bare.txt.lzma bare.txt.lz; do
+         bare.txt.lzma bare.txt.lz bare.txt.Z; do
     if [ -f "$ARC/$f" ]; then
         extract_bare "$f" "$ARC/$f"
     else
@@ -170,6 +172,33 @@ if [ -n "${UZ_TEST_RAR:-}" ] && [ -f "${UZ_TEST_RAR}" ]; then
     fi
 else
     skip "rar (set UZ_TEST_RAR=/path/to/file.rar)"
+fi
+
+if have rar; then
+    mkdir -p "$TMP/rarsrc"
+    cp "$SRC/a.txt" "$SRC/random.bin" "$TMP/rarsrc/"
+    ( cd "$TMP/rarsrc" && rar a -v1k -m0 -idq "$TMP/split.rar" a.txt random.bin >/dev/null 2>&1 )
+    first="$TMP/split.part1.rar"
+    if [ -f "$first" ]; then
+        if "$UZ" -q -l "$first" >/dev/null 2>&1 &&
+           "$UZ" -q -t "$first" >/dev/null 2>&1; then
+            ok "split rar list/test"
+        else
+            bad "split rar list/test"
+        fi
+        rm -rf "$OUT/splitrar"
+        if "$UZ" -q -o "$OUT/splitrar" "$first" >/dev/null 2>&1 &&
+           cmp -s "$SRC/a.txt" "$OUT/splitrar/a.txt" &&
+           cmp -s "$SRC/random.bin" "$OUT/splitrar/random.bin"; then
+            ok "split rar extract"
+        else
+            bad "split rar extract"
+        fi
+    else
+        skip "split rar (rar did not create .part1.rar)"
+    fi
+else
+    skip "split rar (rar unavailable)"
 fi
 
 # ---- split archives -------------------------------------------------------
@@ -322,6 +351,17 @@ if [ -f "$ARC/plain.tar.gz" ]; then
         ok "uppercase tar.gz suffix"
     else
         bad "uppercase tar.gz suffix"
+    fi
+
+    cp "$ARC/plain.tar.gz" "$TMP/renamed.gz"
+    rm -rf "$OUT/renamed"
+    if "$UZ" -q -o "$OUT/renamed" "$TMP/renamed.gz" >/dev/null 2>&1 &&
+       cmp -s "$SRC/a.txt" "$OUT/renamed/src/a.txt" &&
+       "$UZ" -q -l "$TMP/renamed.gz" >/dev/null 2>&1 &&
+       "$UZ" -q -t "$TMP/renamed.gz" >/dev/null 2>&1; then
+        ok "compressed tar detected without .tar suffix"
+    else
+        bad "compressed tar detected without .tar suffix"
     fi
 fi
 

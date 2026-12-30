@@ -157,6 +157,54 @@ int uz_run_discard_stdout(char *const argv[], int quiet)
     return wait_child(pid);
 }
 
+int uz_run_capture_head(char *const argv[], unsigned char *buf, size_t cap)
+{
+    int pipefd[2];
+    if (pipe(pipefd) == -1) {
+        return 0;
+    }
+
+    int pid = fork();
+    if (pid == 0) {
+        redirect_stdin_devnull();
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return 0;
+    }
+
+    close(pipefd[1]);
+    size_t total = 0;
+    while (total < cap) {
+        ssize_t n = read(pipefd[0], buf + total, cap - total);
+        if (n == 0) {
+            break;
+        }
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        total += (size_t)n;
+    }
+    close(pipefd[0]);
+    waitpid(pid, NULL, 0);
+    return (int)total;
+}
+
 static int ensure_dir(const char *path)
 {
     if (mkdir(path, 0755) == 0) {

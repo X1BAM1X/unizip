@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "extract.h"
+#include "detect.h"
 #include "util.h"
 
 #include <errno.h>
@@ -1069,6 +1070,50 @@ char *uz_default_dest(const char *path, uz_format_t fmt, int is_tar_wrapped)
     }
 
     return dest;
+}
+
+int uz_probe_tar_stream(const uz_archive_t *arc, const char *path)
+{
+    if (!arc || arc->is_tar_wrapped) {
+        return 0;
+    }
+
+    const char *tool = NULL;
+    switch (arc->format) {
+    case UZ_FORMAT_GZIP:
+    case UZ_FORMAT_COMPRESS:
+        tool = "gzip";
+        break;
+    case UZ_FORMAT_BZIP2:
+        tool = "bzip2";
+        break;
+    case UZ_FORMAT_XZ:
+    case UZ_FORMAT_LZMA:
+        tool = "xz";
+        break;
+    case UZ_FORMAT_ZSTD:
+        tool = "zstd";
+        break;
+    case UZ_FORMAT_LZ4:
+        tool = "lz4";
+        break;
+    case UZ_FORMAT_LZIP:
+        tool = "lzip";
+        break;
+    default:
+        return 0;
+    }
+
+    char *argv[4];
+    int i = 0;
+    argv[i++] = (char *)tool;
+    argv[i++] = "-dc";
+    argv[i++] = (char *)path;
+    argv[i] = NULL;
+
+    unsigned char hdr[512];
+    int n = uz_run_capture_head(argv, hdr, sizeof(hdr));
+    return n >= 512 && uz_is_tar_header(hdr, (size_t)n);
 }
 
 int uz_process(const uz_archive_t *arc, const char *path, const char *dest,

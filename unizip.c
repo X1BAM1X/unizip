@@ -189,6 +189,11 @@ int main(int argc, char **argv)
     uz_archive_t arc;
     uz_format_t fmt = uz_detect_format(archive, &arc);
 
+    if (fmt != UZ_FORMAT_UNKNOWN && !arc.is_tar_wrapped &&
+        uz_probe_tar_stream(&arc, archive)) {
+        arc.is_tar_wrapped = 1;
+    }
+
     if (fmt == UZ_FORMAT_UNKNOWN) {
         int has_7z = uz_command_exists("7z") || uz_command_exists("7za") ||
                      uz_command_exists("7zz");

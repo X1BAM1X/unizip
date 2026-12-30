@@ -5,7 +5,7 @@
 
 #include <stddef.h>
 
-#define UZ_VERSION "0.1.2"
+#define UZ_VERSION "0.1.3"
 #define UZ_MAGIC_CAP 512
 
 typedef enum {

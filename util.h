@@ -3,12 +3,15 @@
 #ifndef UZ_UTIL_H
 #define UZ_UTIL_H
 
+#include <stddef.h>
+
 int uz_command_exists(const char *cmd);
 const char *uz_pick_command(const char *const *candidates);
 
 int uz_run(char *const argv[]);
 int uz_run_quiet(char *const argv[]);
 int uz_run_discard_stdout(char *const argv[], int quiet);
+int uz_run_capture_head(char *const argv[], unsigned char *buf, size_t cap);
 int uz_run_to_file(char *const argv[], const char *outfile,
                    const char *srcpath, int quiet);
 

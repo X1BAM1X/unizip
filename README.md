@@ -74,7 +74,7 @@ uz --help
 ## Features
 
 - Detects formats from magic bytes, not from extensions
-- Recognizes compressed tar streams by suffix (`.tar.gz`, `.tgz`, `.tar.xz`, and so on)
+- Recognizes compressed tar streams by suffix or by probing the decompressed tar header
 - Creates the destination directory when needed
 - Supports extraction, listing, and integrity testing
 - Uses native tools where possible, and falls back to 7z for unknown formats
@@ -109,7 +109,7 @@ uz --help
 | lzma | `\x5d` + dictionary size | `tar` (compressed tar) or `xz` |
 | other | unrecognized | try `7z` |
 
-Compressed tar streams are recognized by suffix (`.tar.gz`, `.tgz`, `.tar.xz`, and so on). A bare compressed stream such as a standalone `.gz` file is decompressed to a single file with the compression suffix removed.
+Compressed tar streams are recognized by suffix or by probing the decompressed tar header (`.tar.gz`, `.tgz`, `.tar.xz`, and so on). A bare compressed stream such as a standalone `.gz` file is decompressed to a single file with the compression suffix removed.
 
 ## Dependencies
 
@@ -339,7 +339,7 @@ unizip/
 - rar uses `unrar` when it is the non-free implementation; `unrar-free` is detected and falls back to `unar`/`lsar` or 7z.
 - `.part1.rar` style volumes are handled by `unrar`; the default directory name strips the `partN` suffix.
 - `-t` on tar streams discards only stdout, so decompressor errors remain visible by default; `-q` silences them as well.
-- Compressed tar streams are detected by suffix only. Renaming one to `.gz` makes it a bare compressed stream that decompresses to a `.tar` file.
+- Compressed tar streams are detected by suffix or by probing the decompressed tar header.
 - No interactive input. Passwords must be supplied with `-p`.
 - Behavior depends on system commands; argument compatibility may vary between distributions.
 - Unknown formats fall back to 7z, so non-archive files also produce 7z error messages.
