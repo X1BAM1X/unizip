@@ -339,7 +339,7 @@ unizip/
 - `-f` affects zip, 7z, rar, unar, tar, and bare streams; without it existing files are skipped (tar uses GNU tar's `--skip-old-files`; other tar implementations may overwrite). Skipping still returns exit status 0.
 - Compressed tar streams are decompressed by `uz` and piped into `tar -xf -` / `tar -tf -`, so they work with non-GNU tar. Plain tar names containing `:` and `--skip-old-files` still rely on GNU tar options.
 - Without a password, encrypted archives fail immediately instead of waiting for input (zip uses `-P ""`, rar uses `-p-`, unar/lsar use `-p ""`, and child stdin is `/dev/null`).
-- Passwords are not passed to child commands as arguments; they are fed through a pseudo-terminal. However `-p PASSWORD` is still visible in `uz`'s own process arguments and shell history; prefer `--password-file` or `--password-stdin`. `uz` does not store passwords; `-v` never prints them.
+- Passwords are not passed to child commands as arguments; they are fed through a pseudo-terminal. However `-p PASSWORD` is still visible in `uz`'s own process arguments and shell history; prefer `--password-file` or `--password-stdin`. If a pty cannot be created, `uz` warns and falls back to passing the password on the command line. `uz` does not store passwords; `-v` never prints them.
 - rar uses `unrar` when it is the non-free implementation; `unrar-free` is detected and falls back to `unar`/`lsar` or 7z.
 - `.part1.rar` style volumes are handled by `unrar`; the default directory name strips the `partN` suffix.
 - `-t` on tar streams discards only stdout, so decompressor errors remain visible by default; `-q` silences them as well.

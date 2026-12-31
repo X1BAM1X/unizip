@@ -37,7 +37,10 @@ malicious `unzip`, `7z`, `unrar`, `unar`, or `lsar` earlier in `PATH` could
 receive the password. Run `uz` with a trusted `PATH`.
 
 Encrypted archives without a password fail immediately instead of waiting for
-interactive input.
+interactive input. If a pseudo-terminal cannot be created, `uz` warns and falls
+back to passing the password as a command-line argument. Empty raw tar files are
+only detected when named `*.tar`; compressed streams beginning with zero bytes
+are treated as data.
 
 ## Untrusted archives
 

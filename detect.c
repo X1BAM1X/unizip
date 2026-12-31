@@ -58,17 +58,6 @@ int uz_is_tar_header(const unsigned char *p, size_t len)
         return 1;
     }
 
-    int all_zero = 1;
-    for (size_t i = 0; i < 512; i++) {
-        if (p[i] != 0) {
-            all_zero = 0;
-            break;
-        }
-    }
-    if (all_zero) {
-        return 1;
-    }
-
     unsigned long stored = 0;
     for (size_t i = 148; i < 156; i++) {
         unsigned char c = p[i];
@@ -95,6 +84,20 @@ int uz_is_tar_header(const unsigned char *p, size_t len)
 static int tar_checksum_ok(const uz_archive_t *arc)
 {
     return uz_is_tar_header(arc->magic, arc->magic_len);
+}
+
+static int empty_tar_by_name(const char *path, const uz_archive_t *arc)
+{
+    if (arc->magic_len < 512 ||
+        !uz_ends_with_ci(uz_basename(path), ".tar")) {
+        return 0;
+    }
+    for (size_t i = 0; i < 512; i++) {
+        if (arc->magic[i] != 0) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 uz_format_t uz_detect_format(const char *path, uz_archive_t *out)
@@ -141,7 +144,8 @@ uz_format_t uz_detect_format(const char *path, uz_archive_t *out)
         out->format = UZ_FORMAT_LZIP;
     } else if (looks_like_lzma(out)) {
         out->format = UZ_FORMAT_LZMA;
-    } else if (tar_checksum_ok(out)) {
+    } else if (tar_checksum_ok(out) ||
+               empty_tar_by_name(path, out)) {
         out->format = UZ_FORMAT_TAR;
     } else {
         out->format = UZ_FORMAT_UNKNOWN;

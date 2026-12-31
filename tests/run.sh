@@ -425,6 +425,43 @@ if [ -n "$SZ" ]; then
     fi
 fi
 
+# compressed data that starts with zero bytes must not be treated as tar
+if have gzip; then
+    head -c 4096 /dev/zero | gzip -c > "$TMP/zeros.gz"
+    rm -rf "$OUT/zeros"
+    if "$UZ" -q -o "$OUT/zeros" "$TMP/zeros.gz" >/dev/null 2>&1 &&
+       [ "$(stat -c %s "$OUT/zeros/zeros" 2>/dev/null)" = "4096" ]; then
+        ok "all-zero compressed data is not tar"
+    else
+        bad "all-zero compressed data is not tar"
+    fi
+    { head -c 1024 /dev/zero; printf 'DATA\n'; } | gzip -c > "$TMP/fs.img.gz"
+    rm -rf "$OUT/fsimg"
+    if "$UZ" -q -o "$OUT/fsimg" "$TMP/fs.img.gz" >/dev/null 2>&1 &&
+       [ "$(stat -c %s "$OUT/fsimg/fs.img" 2>/dev/null)" = "1029" ] &&
+       grep -q '^DATA$' "$OUT/fsimg/fs.img"; then
+        ok "compressed zero-prefixed image is not tar"
+    else
+        bad "compressed zero-prefixed image is not tar"
+    fi
+fi
+
+# filenames containing "password" must not confuse pty prompt detection
+if [ -n "$SZ" ]; then
+    mkdir -p "$TMP/pwfiles"
+    for i in 1 2 3 4 5; do
+        head -c 2048 /dev/urandom > "$TMP/pwfiles/password$i.bin"
+    done
+    ( cd "$TMP/pwfiles" && "$SZ" a -tzip "$TMP/password-names.zip" password*.bin >/dev/null 2>&1 )
+    rm -rf "$OUT/pwnames"
+    if "$UZ" -q -p anything -o "$OUT/pwnames" "$TMP/password-names.zip" >/dev/null 2>&1 &&
+       [ "$(find "$OUT/pwnames" -name 'password*.bin' -type f | wc -l)" = "5" ]; then
+        ok "password-like filenames do not trigger pty"
+    else
+        bad "password-like filenames do not trigger pty"
+    fi
+fi
+
 # v7 and empty tar detection
 if have tar; then
     printf 'v7\n' > "$TMP/v7.txt"

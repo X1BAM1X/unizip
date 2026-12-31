@@ -313,6 +313,46 @@ static int contains_ci(const char *haystack, const char *needle)
     return 0;
 }
 
+static size_t trim_line_end(char *line)
+{
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t')) {
+        line[--len] = '\0';
+    }
+    return len;
+}
+
+static int line_is_password_prompt(char *line)
+{
+    size_t len = trim_line_end(line);
+    if (len == 0 || line[len - 1] != ':') {
+        return 0;
+    }
+    if (!contains_ci(line, "password")) {
+        return 0;
+    }
+    if (contains_ci(line, "will not be") || contains_ci(line, "enter password") ||
+        contains_ci(line, "password incorrect") || contains_ci(line, "reenter")) {
+        return 1;
+    }
+
+    size_t start = len - 1;
+    while (start > 0 && line[start - 1] != ' ' && line[start - 1] != '\t') {
+        start--;
+    }
+    return len - 1 - start == 8 &&
+           strncasecmp(line + start, "password", 8) == 0;
+}
+
+static int line_is_current_password_prompt(char *line)
+{
+    size_t len = trim_line_end(line);
+    if (!contains_ci(line, "use current password")) {
+        return 0;
+    }
+    return len >= 2 && strncasecmp(line + len - 2, "ll", 2) == 0;
+}
+
 static void write_all_fd(int fd, const char *data, size_t len)
 {
     size_t off = 0;
@@ -335,21 +375,21 @@ int uz_run_pty(char *const argv[], const char *password, int quiet)
 {
     int master = posix_openpt(O_RDWR | O_NOCTTY);
     if (master < 0) {
-        return 126;
+        return UZ_PTY_UNAVAILABLE;
     }
     if (grantpt(master) != 0 || unlockpt(master) != 0) {
         close(master);
-        return 126;
+        return UZ_PTY_UNAVAILABLE;
     }
     char *sname = ptsname(master);
     if (!sname) {
         close(master);
-        return 126;
+        return UZ_PTY_UNAVAILABLE;
     }
     int slave = open(sname, O_RDWR | O_NOCTTY);
     if (slave < 0) {
         close(master);
-        return 126;
+        return UZ_PTY_UNAVAILABLE;
     }
 
     struct termios tio;
@@ -386,10 +426,10 @@ int uz_run_pty(char *const argv[], const char *password, int quiet)
         return 126;
     }
 
-    char scan[256];
-    size_t scan_len = 0;
+    char line[512];
+    size_t line_len = 0;
     int password_sent = 0;
-    scan[0] = '\0';
+    line[0] = '\0';
     char buf[4096];
 
     for (;;) {
@@ -399,30 +439,27 @@ int uz_run_pty(char *const argv[], const char *password, int quiet)
                 write_all_fd(STDOUT_FILENO, buf, (size_t)n);
             }
 
-            const char *src = buf;
-            size_t copy = (size_t)n;
-            if (copy > sizeof(scan) - 1) {
-                src = buf + copy - (sizeof(scan) - 1);
-                copy = sizeof(scan) - 1;
-            }
-            if (scan_len + copy > sizeof(scan) - 1) {
-                size_t drop = scan_len + copy - (sizeof(scan) - 1);
-                if (drop >= scan_len) {
-                    scan_len = 0;
+            for (ssize_t k = 0; k < n; k++) {
+                char c = buf[k];
+                if (c == '\n' || c == '\r') {
+                    line_len = 0;
+                    line[0] = '\0';
+                } else if (line_len < sizeof(line) - 1) {
+                    line[line_len++] = c;
+                    line[line_len] = '\0';
                 } else {
-                    memmove(scan, scan + drop, scan_len - drop);
-                    scan_len -= drop;
+                    memmove(line, line + 1, sizeof(line) - 2);
+                    line_len = sizeof(line) - 2;
+                    line[line_len++] = c;
+                    line[line_len] = '\0';
                 }
             }
-            memcpy(scan + scan_len, src, copy);
-            scan_len += copy;
-            scan[scan_len] = '\0';
 
             if (password && *password) {
                 int reply_kind = 0;
-                if (contains_ci(scan, "use current password")) {
+                if (line_is_current_password_prompt(line)) {
                     reply_kind = 1;
-                } else if (contains_ci(scan, "password")) {
+                } else if (line_is_password_prompt(line)) {
                     reply_kind = 2;
                 }
                 if (reply_kind) {
@@ -439,8 +476,8 @@ int uz_run_pty(char *const argv[], const char *password, int quiet)
                         write_all_fd(master, password, strlen(password));
                         write_all_fd(master, "\n", 1);
                     }
-                    scan_len = 0;
-                    scan[0] = '\0';
+                    line_len = 0;
+                    line[0] = '\0';
                 }
             }
         } else if (n == 0) {

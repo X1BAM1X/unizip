@@ -1,4 +1,4 @@
-.TH UZ 1 "2026-12-30" "uz 0.1.4" "User Commands"
+.TH UZ 1 "2026-12-31" "uz 0.1.5" "User Commands"
 .SH NAME
 uz \- unified archive extraction dispatcher
 .SH SYNOPSIS
@@ -128,7 +128,9 @@ own process arguments and shell history; prefer
 or
 .B \-\-password-stdin .
 .B uz
-does not store passwords.
+does not store passwords. If a pseudo-terminal cannot be created,
+.B uz
+prints a warning and falls back to passing the password on the command line.
 .PP
 Child standard input is connected to
 .IR /dev/null .

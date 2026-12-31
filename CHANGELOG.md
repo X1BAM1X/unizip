@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-31
+
+### Fixed
+- Compressed streams starting with zero bytes are no longer mistaken for tar archives; empty raw tar detection now requires a `.tar` suffix
+- pty password prompts are matched as complete prompt lines, so filenames containing `password` no longer interrupt extraction or trigger wrong-password handling
+- pty creation failure falls back to the previous command-line password method with a warning
+
 ## [0.1.4] - 2026-12-30
 
 ### Added

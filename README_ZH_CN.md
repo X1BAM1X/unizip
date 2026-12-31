@@ -344,7 +344,7 @@ unizip/
 - `-f` 影响 zip、7z、rar、unar、tar 和裸压缩流；不加时跳过已存在的文件（tar 使用 GNU tar 的 `--skip-old-files`，非 GNU tar 可能仍会覆盖）。跳过已存在文件仍然返回 0。
 - 压缩 tar 由 `uz` 解压后通过管道喂给 `tar -xf -` / `tar -tf -`，不依赖 GNU tar。普通 tar 文件名含 `:` 以及 `--skip-old-files` 仍依赖 GNU tar 选项。
 - 未提供密码时，加密压缩包会直接失败而不是等待输入（zip 用 `-P ""`，rar 用 `-p-`，unar/lsar 用 `-p ""`，子进程 stdin 接到 `/dev/null`）。
-- 密码不再作为子进程参数传递，而是通过伪终端喂给工具。但 `-p PASSWORD` 仍会出现在 `uz` 自身的命令行参数和 shell 历史中；建议改用 `--password-file` 或 `--password-stdin`。`uz` 不存储密码，`-v` 不会打印密码。
+- 密码不再作为子进程参数传递，而是通过伪终端喂给工具。但 `-p PASSWORD` 仍会出现在 `uz` 自身的命令行参数和 shell 历史中；建议改用 `--password-file` 或 `--password-stdin`。如果无法创建 pty，`uz` 会给出警告并回退到命令行密码方式。`uz` 不存储密码，`-v` 不会打印密码。
 - rar 在 `unrar` 为非自由实现时优先使用；检测到 `unrar-free` 时回退到 `unar`/`lsar` 或 7z。
 - `.part1.rar` 这类分卷交给 `unrar` 处理；默认目录名会去掉 `partN` 后缀。
 - `-t` 对 tar 系列只丢弃标准输出，因此解压器的错误默认可见；加 `-q` 才会一起静默。

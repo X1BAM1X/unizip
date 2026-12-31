@@ -129,6 +129,57 @@ static int tar_is_gnu(void)
     return cached;
 }
 
+static int run_password_fallback(char *const argv[], int quiet,
+                                 const char *password)
+{
+    char *args[16];
+    char *pw_opt = NULL;
+    int n = 0;
+    int start = 1;
+
+    args[n++] = argv[0];
+    if (strcmp(argv[0], "unzip") == 0) {
+        args[n++] = "-P";
+        args[n++] = (char *)password;
+    } else if (strcmp(argv[0], "unar") == 0 || strcmp(argv[0], "lsar") == 0) {
+        args[n++] = "-p";
+        args[n++] = (char *)password;
+    } else if (strcmp(argv[0], "unrar") == 0 ||
+               strcmp(argv[0], "7z") == 0 ||
+               strcmp(argv[0], "7za") == 0 ||
+               strcmp(argv[0], "7zz") == 0) {
+        size_t len = strlen(password) + 3;
+        pw_opt = malloc(len);
+        if (!pw_opt) {
+            return 126;
+        }
+        snprintf(pw_opt, len, "-p%s", password);
+        if (argv[1]) {
+            args[n++] = argv[1];
+            start = 2;
+        }
+        args[n++] = pw_opt;
+    } else {
+        return 126;
+    }
+
+    for (int i = start; argv[i]; i++) {
+        args[n++] = argv[i];
+    }
+    args[n] = NULL;
+
+    trace_command(args);
+    int rc;
+    if (!uz_command_exists(args[0])) {
+        fprintf(stderr, "uz: required command not found: %s\n", args[0]);
+        rc = 127;
+    } else {
+        rc = quiet ? uz_run_quiet(args) : uz_run(args);
+    }
+    free(pw_opt);
+    return rc;
+}
+
 static int run_with_password(char *const argv[], int quiet,
                              const char *password)
 {
@@ -138,7 +189,14 @@ static int run_with_password(char *const argv[], int quiet,
         return 127;
     }
     if (password && *password) {
-        return uz_run_pty(argv, password, quiet);
+        int rc = uz_run_pty(argv, password, quiet);
+        if (rc == UZ_PTY_UNAVAILABLE) {
+            fprintf(stderr,
+                    "uz: warning: pseudo-terminal unavailable; "
+                    "passing password on the command line\n");
+            return run_password_fallback(argv, quiet, password);
+        }
+        return rc;
     }
     return quiet ? uz_run_quiet(argv) : uz_run(argv);
 }
