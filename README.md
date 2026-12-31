@@ -1,5 +1,7 @@
 # unizip (uz)
 
+[![CI](https://github.com/X1BAM1X/unizip/actions/workflows/ci.yml/badge.svg)](https://github.com/X1BAM1X/unizip/actions/workflows/ci.yml)
+
 English | [简体中文](README_ZH_CN.md)
 
 ## Why this project

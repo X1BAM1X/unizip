@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  LC_ALL: C
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang unzip tar gzip bzip2 xz-utils \
+            zstd lz4 lzip ncompress binutils
+          if ! command -v 7z >/dev/null 2>&1; then
+            sudo apt-get install -y 7zip || sudo apt-get install -y p7zip-full
+          fi
+
+      - name: Build
+        run: make CC=${{ matrix.cc }}
+
+      - name: Test
+        run: make test CC=${{ matrix.cc }}
+
+      - name: Static build
+        if: matrix.cc == 'gcc'
+        run: make static CC=${{ matrix.cc }}
+
+      - name: Smoke-test static binary
+        if: matrix.cc == 'gcc'
+        run: ./uz.static -V
+
+  alpine:
+    runs-on: ubuntu-latest
+    container: alpine:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          apk add --no-cache \
+            build-base coreutils findutils grep unzip tar gzip bzip2 xz \
+            zstd lz4 lzip ncompress binutils
+          apk add --no-cache 7zip || apk add --no-cache p7zip
+
+      - name: Build
+        run: make
+
+      - name: Test
+        run: make test
+
+      - name: Static build
+        run: make static
+
+      - name: Smoke-test static binary
+        run: ./uz.static -V
