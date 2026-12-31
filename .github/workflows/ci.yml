@@ -51,7 +51,7 @@ jobs:
       - name: Install dependencies
         run: |
           apk add --no-cache \
-            build-base coreutils findutils grep unzip tar gzip bzip2 xz \
+            bash build-base coreutils findutils grep unzip tar gzip bzip2 xz \
             zstd lz4 binutils
           apk add --no-cache lzip || true
           apk add --no-cache 7zip || apk add --no-cache p7zip || true
