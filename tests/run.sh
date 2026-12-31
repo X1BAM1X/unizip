@@ -35,8 +35,30 @@ bad() {
 }
 
 skip() {
+    if [ "${UZ_TEST_STRICT:-0}" = "1" ]; then
+        FAIL=$((FAIL + 1))
+        printf 'FAIL  %s\n' "$1"
+        return
+    fi
     SKIP=$((SKIP + 1))
     printf 'SKIP  %s\n' "$1"
+}
+
+skip_optional() {
+    SKIP=$((SKIP + 1))
+    printf 'SKIP  %s\n' "$1"
+}
+
+skip_missing_fixture() {
+    case "$1" in
+        *.Z)
+            if [ "${UZ_TEST_SKIP_Z:-0}" = "1" ]; then
+                skip_optional "$1 (Z fixture skipped)"
+                return
+            fi
+            ;;
+    esac
+    skip "$1 (fixture unavailable)"
 }
 
 require() {
@@ -142,7 +164,7 @@ for f in plain.zip plain.7z plain.tar plain.tar.gz plain.tar.bz2 plain.tar.xz \
     if [ -f "$ARC/$f" ]; then
         extract_container "$f" "$ARC/$f"
     else
-        skip "$f (fixture unavailable)"
+        skip_missing_fixture "$f"
     fi
 done
 
@@ -153,7 +175,7 @@ for f in bare.txt.gz bare.txt.bz2 bare.txt.xz bare.txt.zst bare.txt.lz4 \
     if [ -f "$ARC/$f" ]; then
         extract_bare "$f" "$ARC/$f"
     else
-        skip "$f (fixture unavailable)"
+        skip_missing_fixture "$f"
     fi
 done
 
@@ -171,7 +193,7 @@ if [ -n "${UZ_TEST_RAR:-}" ] && [ -f "${UZ_TEST_RAR}" ]; then
         bad "rar extract"
     fi
 else
-    skip "rar (set UZ_TEST_RAR=/path/to/file.rar)"
+    skip_optional "rar (set UZ_TEST_RAR=/path/to/file.rar)"
 fi
 
 if have rar; then
@@ -195,10 +217,10 @@ if have rar; then
             bad "split rar extract"
         fi
     else
-        skip "split rar (rar did not create .part1.rar)"
+        skip_optional "split rar (rar did not create .part1.rar)"
     fi
 else
-    skip "split rar (rar unavailable)"
+    skip_optional "split rar (rar unavailable)"
 fi
 
 # ---- split archives -------------------------------------------------------
@@ -449,8 +471,9 @@ fi
 # filenames containing "password" must not confuse pty prompt detection
 if [ -n "$SZ" ]; then
     mkdir -p "$TMP/pwfiles"
+    # large enough that unzip output arrives in multiple pty reads
     for i in 1 2 3 4 5; do
-        head -c 2048 /dev/urandom > "$TMP/pwfiles/password$i.bin"
+        head -c 2097152 /dev/urandom > "$TMP/pwfiles/password$i.bin"
     done
     ( cd "$TMP/pwfiles" && "$SZ" a -tzip "$TMP/password-names.zip" password*.bin >/dev/null 2>&1 )
     rm -rf "$OUT/pwnames"

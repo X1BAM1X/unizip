@@ -347,6 +347,7 @@ unizip/
 - `-t` on tar streams discards only stdout, so decompressor errors remain visible by default; `-q` silences them as well.
 - Compressed tar streams are detected by suffix or by probing the decompressed tar header.
 - Encrypted archives fail without a password. Use `-p`, `--password-file`, or `--password-stdin`.
+- macOS is not supported: glob-safe zip paths use `/proc/self/fd`, and pty/parent-death handling uses Linux APIs.
 - Behavior depends on system commands; argument compatibility may vary between distributions.
 - Unknown formats fall back to 7z, so non-archive files also produce 7z error messages.
 

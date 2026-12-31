@@ -11,6 +11,8 @@ env:
 jobs:
   ubuntu:
     runs-on: ubuntu-latest
+    env:
+      UZ_TEST_STRICT: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +47,9 @@ jobs:
   alpine:
     runs-on: ubuntu-latest
     container: alpine:latest
+    env:
+      UZ_TEST_STRICT: "1"
+      UZ_TEST_SKIP_Z: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -67,3 +72,28 @@ jobs:
 
       - name: Smoke-test static binary
         run: ./uz.static -V
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    env:
+      UZ_TEST_STRICT: "1"
+      ASAN_OPTIONS: detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential unzip tar gzip bzip2 xz-utils \
+            zstd lz4 lzip ncompress binutils
+          if ! command -v 7z >/dev/null 2>&1; then
+            sudo apt-get install -y 7zip || sudo apt-get install -y p7zip-full
+          fi
+
+      - name: Build with sanitizers
+        run: make CFLAGS="-std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wpedantic -Werror"
+
+      - name: Test with sanitizers
+        run: make test CFLAGS="-std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wpedantic -Werror"
